@@ -113,7 +113,6 @@ async def _resolve_model(
     from src.domain.errors.messages import ErrorMessage
     from src.domain.errors.model import ModelNotFoundError
     from src.infrastructure.database.rls_context import current_user_id
-    from src.infrastructure.deepagent.reasoning_llm import ReasoningAwareChatOpenAI
 
     model_name = config.model
 
@@ -133,39 +132,104 @@ async def _resolve_model(
     if credentials is None:
         raise LlmNotConfiguredError(ErrorMessage.LLM_NOT_CONFIGURED.format(user_id=user_id))
 
+    return _build_per_user_model(model_name, credentials, reasoning_effort)
+
+
+def _reasoning_extra_body(reasoning_effort: str | None) -> dict:
+    """OpenRouter reasoning payload kwargs shared by agent and sub-agent models.
+
+    A per-request effort turns the reasoning payload ON with the level
+    (``reasoning: {enabled, effort}``); the env default
+    (CHAT_REASONING_ENABLED) enables thinking without an effort level
+    otherwise. Models that never emit ``delta.reasoning`` simply keep it
+    inside ``content`` — no THINKING trace event either way.
+    """
+    if reasoning_effort:
+        return {"extra_body": {"reasoning": {"enabled": True, "effort": reasoning_effort}}}
+    if os.environ.get("CHAT_REASONING_ENABLED", "").lower() in ("1", "true", "yes"):
+        return {"extra_body": {"reasoning": {"enabled": True}}}
+    return {}
+
+
+def _build_per_user_model(
+    model_name: str,
+    credentials: tuple[str, str],
+    reasoning_effort: str | None = None,
+):
+    """Build the per-user streaming chat model (spec §C RUNTIME-003/004).
+
+    Shared by the top-level agent and every sub-agent: the Settings-resolved
+    ``(base_url, api_key)`` are the ONLY connection source (RUNTIME-003), the
+    provider call is REAL-STREAMED with ``stream_usage=True`` so tokens and
+    reasoning deltas land progressively in the chat UI (chat spec) while the
+    LLM-usage capture still reads the final chunk's usage_metadata
+    (dashboard §1-2), and the reasoning payload follows the thinking-level
+    selector.
+    """
+    from src.infrastructure.deepagent.reasoning_llm import ReasoningAwareChatOpenAI
+
     credentials_base_url, api_key = credentials
     return ReasoningAwareChatOpenAI(
         model=model_name,
-        # RUNTIME-003: the ONLY base URL — always the Settings-resolved one;
-        # a Model resource never participates in the provider connection.
         base_url=credentials_base_url,
         api_key=SecretStr(api_key),
-        # REAL STREAMING (chat spec): the graph node invokes the model with
-        # ``astream`` semantics and the provider call MUST be streamed so
-        # tokens and reasoning (GLM/OpenRouter delta.reasoning → THINKING
-        # events) land progressively in the chat UI — a non-streamed call
-        # burst the whole answer in one chunk (message appeared all at once).
-        # ``stream_usage=True`` keeps the LLM-usage capture (dashboard §1-§2):
-        # the final streamed chunk carries usage_metadata, which the capture
-        # still reads.
         streaming=True,
         stream_usage=True,
-        # Reasoning-mode payload (chat thinking-level selector): a
-        # per-request effort turns the reasoning payload ON with the level
-        # (OpenRouter ``reasoning: {enabled, effort}``); the env default
-        # (CHAT_REASONING_ENABLED) enables thinking without an effort level
-        # otherwise. Models that never emit ``delta.reasoning`` simply keep
-        # it inside ``content`` — no THINKING trace event either way.
-        **(
-            {"extra_body": {"reasoning": {"enabled": True, "effort": reasoning_effort}}}
-            if reasoning_effort
-            else (
-                {"extra_body": {"reasoning": {"enabled": True}}}
-                if os.environ.get("CHAT_REASONING_ENABLED", "").lower() in ("1", "true", "yes")
-                else {}
-            )
-        ),
+        **_reasoning_extra_body(reasoning_effort),
     )
+
+
+async def _resolve_subagent_model(
+    sa: SubAgentConfig,
+    ref: AgentConfig | None,
+    llm_credentials_resolver: Callable[[str], Awaitable[tuple[str, str] | None]] | None,
+    model_resolver: ModelResolver | None = None,
+):
+    """Resolve a sub-agent's model through the SAME per-user credential path
+    as the top-level agent (spec §C RUNTIME-003/004).
+
+    Identity precedence: the sub-agent's explicit ``model`` string, else the
+    referenced agent's ``model_ref`` catalog identity (AGT-003), else the
+    referenced agent's legacy ``model`` string. With per-user credentials the
+    result is a :class:`ReasoningAwareChatOpenAI` instance — deepagents
+    accepts a ``BaseChatModel`` for a sub-agent unchanged, so the string the
+    spawner would otherwise pass to ``init_chat_model`` (and fail for lack of
+    credentials) never reaches it. Without a resolver or user context (tests,
+    env fallback) the resolved identity string is returned instead.
+
+    Raises:
+        LlmNotConfiguredError: the authenticated user has no configured LLM
+            provider.
+        ModelNotFoundError: ``ref.model_ref`` points to a missing catalog
+            model.
+        ConfigError: ``ref.model_ref`` is set but no model resolver is wired.
+    """
+    from src.domain.errors.llm import LlmNotConfiguredError
+    from src.domain.errors.messages import ErrorMessage
+    from src.infrastructure.database.rls_context import current_user_id
+
+    if sa.model is not None:
+        model_name: str | None = sa.model
+    elif ref is not None and ref.model_ref is not None:
+        model_name = await resolve_model_identity(ref, model_resolver)
+    elif ref is not None:
+        model_name = ref.model
+    else:
+        model_name = None
+
+    if model_name is None:
+        return None
+
+    user_id = current_user_id.get()
+    if llm_credentials_resolver is None or user_id is None:
+        # Env-based fallback (existing behaviour) — model name only.
+        return model_name
+
+    credentials = await llm_credentials_resolver(user_id)
+    if credentials is None:
+        raise LlmNotConfiguredError(ErrorMessage.LLM_NOT_CONFIGURED.format(user_id=user_id))
+
+    return _build_per_user_model(model_name, credentials)
 
 
 def _to_pg_conn_string(database_url: str) -> str:
@@ -446,6 +510,8 @@ async def _resolve_subagents(
     mcp_tool_loader: McpToolLoader | None = None,
     config_resolver: Callable[[str], Awaitable[AgentConfig]] | None = None,
     mcp_refs_resolver: McpRefsResolver | None = None,
+    llm_credentials_resolver: Callable[[str], Awaitable[tuple[str, str] | None]] | None = None,
+    model_resolver: ModelResolver | None = None,
 ) -> list | None:
     """Convertit les configs de sous-agents.
 
@@ -465,7 +531,14 @@ async def _resolve_subagents(
     subagents = []
     for sa in config.subagents:
         if sa.agent_ref is not None:
-            spec = await _resolve_referenced_subagent(sa, mcp_tool_loader, config_resolver, mcp_refs_resolver)
+            spec = await _resolve_referenced_subagent(
+                sa,
+                mcp_tool_loader,
+                config_resolver,
+                mcp_refs_resolver,
+                llm_credentials_resolver,
+                model_resolver,
+            )
             subagents.append(spec)
             continue
 
@@ -482,7 +555,7 @@ async def _resolve_subagents(
                 "name": sa.name,
                 "description": sa.description,
                 "system_prompt": instructions,
-                "model": sa.model,
+                "model": await _resolve_subagent_model(sa, None, llm_credentials_resolver, model_resolver),
                 "tools": all_tools,
                 "response_format": sa.response_format,
             }
@@ -495,6 +568,8 @@ async def _resolve_referenced_subagent(
     mcp_tool_loader: McpToolLoader | None,
     config_resolver: Callable[[str], Awaitable[AgentConfig]] | None,
     mcp_refs_resolver: McpRefsResolver | None = None,
+    llm_credentials_resolver: Callable[[str], Awaitable[tuple[str, str] | None]] | None = None,
+    model_resolver: ModelResolver | None = None,
 ) -> dict:
     """Build a subagent spec from a SubAgentConfig that references another agent.
 
@@ -533,11 +608,13 @@ async def _resolve_referenced_subagent(
     mcp_tools = await _resolve_reference_mcp_tools(sa, ref, mcp_tool_loader, mcp_refs_resolver)
     all_tools = (local_tools or []) + (ref_tools or []) + mcp_tools if (local_tools or ref_tools or mcp_tools) else None
 
+    subagent_model = await _resolve_subagent_model(sa, ref, llm_credentials_resolver, model_resolver)
+
     return {
         "name": sa.name,
         "description": sa.description,
         "system_prompt": system_prompt,
-        "model": sa.model if sa.model else ref.model,
+        "model": subagent_model,
         "tools": all_tools,
         "response_format": sa.response_format if sa.response_format else ref.response_format,
     }
@@ -799,11 +876,15 @@ async def create_agent_from_config(
             ``(base_url, api_key_plaintext)`` for the current user. When
             provided AND ``current_user_id`` is set, a per-user
             :class:`ChatOpenAI` instance is built with these credentials and
-            passed to ``create_deep_agent`` instead of the string model. When
-            the resolver returns ``None`` for a set user,
-            :class:`LlmNotConfiguredError` is raised. When the resolver is
-            ``None`` OR ``current_user_id`` is unset (no auth context, tests),
-            the env-based string model fallback is used (current behaviour).
+            passed to ``create_deep_agent`` instead of the string model — for
+            the top-level agent AND every sub-agent (a sub-agent's model is
+            resolved from its explicit ``model`` string, else the referenced
+            agent's ``model_ref`` catalog identity, else the referenced
+            agent's legacy ``model`` string). When the resolver returns
+            ``None`` for a set user, :class:`LlmNotConfiguredError` is
+            raised. When the resolver is ``None`` OR ``current_user_id`` is
+            unset (no auth context, tests), the env-based string model
+            fallback is used (current behaviour).
         prompt_resolver: Optional resolver for ``prompt_ref`` (spec §5.5
             AGT-002): returns the verbatim system prompt content of the
             referenced registry prompt — Latest version when
@@ -841,9 +922,7 @@ async def create_agent_from_config(
 
     kwargs = {
         "name": config.name,
-        "model": await _resolve_model(
-            config, llm_credentials_resolver, model_resolver, reasoning_effort
-        ),
+        "model": await _resolve_model(config, llm_credentials_resolver, model_resolver, reasoning_effort),
         "system_prompt": system_prompt,
         "tools": all_tools,
         "checkpointer": checkpointer,
@@ -868,7 +947,14 @@ async def create_agent_from_config(
     else:
         response_format_model = None
 
-    subagents = await _resolve_subagents(config, mcp_tool_loader, config_resolver, mcp_refs_resolver)
+    subagents = await _resolve_subagents(
+        config,
+        mcp_tool_loader,
+        config_resolver,
+        mcp_refs_resolver,
+        llm_credentials_resolver,
+        model_resolver,
+    )
     if subagents:
         kwargs["subagents"] = subagents
         logger.info(LogMessage.AGENT_SUBAGENTS, config.name, len(subagents))
