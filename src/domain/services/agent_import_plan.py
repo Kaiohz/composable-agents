@@ -135,14 +135,44 @@ class AgentImportPlan:
     target: dict
 
 
+def _split_provider_prefix(model_value: str) -> tuple[str | None, str]:
+    """Split a legacy model string into ``(prefix, rest)``.
+
+    A genuine ``provider:model`` prefix is non-empty, contains no slash
+    (provider names never contain one - a slash marks a namespaced model id)
+    and leaves a non-empty remainder. Anything else - no colon, empty or
+    slash-bearing prefix, empty remainder - is not a separator and returns
+    ``(None, model_value)``.
+    """
+    if ":" not in model_value:
+        return None, model_value
+    prefix, _, rest = model_value.partition(":")
+    if prefix and "/" not in prefix and rest:
+        return prefix, rest
+    return None, model_value
+
+
 def derive_model_provider(model_value: str) -> str:
     """The serving provider inferred from a legacy model string (REQ-MODEL-001).
 
-    The prefix preceding the first ``:`` wins; without a separator (or with a
-    degenerate empty prefix) the OpenAI-compatible serving chain applies.
+    A genuine ``provider:model`` prefix wins; without one the OpenAI-compatible
+    serving chain applies. A colon inside a model identifier (an OpenRouter
+    variant suffix such as ``:nitro``) is part of the id, never a separator.
     """
-    prefix = model_value.split(":", 1)[0] if ":" in model_value else ""
+    prefix, _rest = _split_provider_prefix(model_value)
     return prefix if prefix else DEFAULT_SERVING_PROVIDER
+
+
+def derive_model_provider_id(model_value: str) -> str:
+    """The servable model identifier from a legacy model string (REQ-MODEL-001).
+
+    A genuine ``provider:model`` prefix is stripped: the runtime executes
+    ``provider_model`` verbatim (``resolve_model_identity``), and provider
+    SDKs reject a prefixed identifier. Without a genuine prefix the value
+    is returned unchanged.
+    """
+    _prefix, rest = _split_provider_prefix(model_value)
+    return rest
 
 
 def derived_resource_names(plan: AgentImportPlan) -> list[tuple[str, str]]:
@@ -246,7 +276,7 @@ def _model_materialization(agent_name: str, model_value: Any) -> ModelMaterializ
         raise ConfigError(ErrorMessage.AGENT_IMPORT_MODEL_DECLARATION_INVALID.format(name=agent_name))
     return ModelMaterialization(
         agent_name=agent_name,
-        provider_model=model_value,
+        provider_model=derive_model_provider_id(model_value),
         provider=derive_model_provider(model_value),
     )
 

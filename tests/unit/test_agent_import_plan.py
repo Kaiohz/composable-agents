@@ -35,8 +35,23 @@ class TestModelDeclaration:
         plan = build_agent_import_plan(plan_of(), "my-agent")
         assert plan.model is not None
         assert plan.model.resource_name == "my-agent-model"
-        assert plan.model.provider_model == "anthropic:claude-x"
+        assert plan.model.provider_model == "claude-x"
         assert plan.model.provider == "anthropic"
+
+    async def test_prefixed_model_id_keeps_colons_inside_the_identifier(self):
+        """Regression (observed in production 2026-11-29): an OpenRouter
+        variant suffix such as ``:nitro`` is part of the model id. The
+        ``provider:`` prefix is stripped, the suffix colon survives."""
+        plan = build_agent_import_plan(plan_of(model="openai:z-ai/glm-5.3-flash:nitro"), "my-agent")
+        assert plan.model.provider == "openai"
+        assert plan.model.provider_model == "z-ai/glm-5.3-flash:nitro"
+
+    async def test_bare_variant_model_string_is_not_split(self):
+        """Without a genuine provider prefix, the value stays the exact
+        serving identifier - a colon inside the id is not a separator."""
+        plan = build_agent_import_plan(plan_of(model="z-ai/glm-5.3-flash:nitro"), "my-agent")
+        assert plan.model.provider == "openai"
+        assert plan.model.provider_model == "z-ai/glm-5.3-flash:nitro"
 
     async def test_model_without_prefix_defaults_to_openai(self):
         plan = build_agent_import_plan(plan_of(model="gpt-4o-mini"), "my-agent")
