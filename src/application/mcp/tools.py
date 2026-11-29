@@ -26,6 +26,7 @@ from src.application.mcp.dto import (
     McpCronRunsList,
     McpCronsList,
     McpDeleteResult,
+    McpHitlResumeResult,
     McpModelsList,
     McpNamesList,
     McpPromptsList,
@@ -703,6 +704,31 @@ def _register_threads_family(mcp, safe_mcp_call) -> None:
         """Delete an owned thread with its trace history (destructive)."""
         await _deps().get_delete_thread_use_case().execute(thread_id)
         return McpDeleteResult(deleted=thread_id)
+
+    @mcp.tool(name="composable_threads_hitl_resume")
+    @safe_mcp_call
+    async def composable_threads_hitl_resume(
+        thread_id: str,
+        decisions: Annotated[
+            list[dict],
+            "one decision per interrupted tool call: {tool_call_id, action: approve|reject|edit, reason?, edits? (required for edit)}",
+        ],
+    ) -> McpHitlResumeResult:
+        """Submit HITL decisions (approve/edit/reject) for an owned thread's
+        interrupted tool calls — the UI resume flow exposed to authenticated
+        MCP clients.
+
+        Ownership is enforced by the per-user thread repository: another user's
+        thread is not found. The pending tool_call_id values (and the args
+        awaiting the decision) are read from composable_threads_trace or
+        composable_threads_history. The agent resumes the turn and the final AI
+        Message of that turn is returned.
+        """
+        from src.domain.entities.hitl_decision import HitlDecision
+
+        parsed = [HitlDecision.model_validate(decision) for decision in decisions]
+        message = await _deps().get_send_message_use_case().execute(thread_id, decisions=parsed)
+        return McpHitlResumeResult(thread_id=thread_id, message=message)
 
 
 # ---------------------------------------------------------------------------

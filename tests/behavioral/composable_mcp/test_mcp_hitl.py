@@ -160,3 +160,80 @@ class TestAssistantDeleteProposalFlow:
         assert doomed not in {a["name"] for a in listing.json()}, "approve must execute the deletion"
 
         assert approve.json().get("status") != "awaiting_hitl", "resumed turn must not immediately interrupt again"
+
+
+class TestMcpHitlResumeTool:
+    """The MCP ``composable_threads_hitl_resume`` tool submits HITL decisions
+    for an owned thread's interrupted tool calls (the UI resume flow, exposed
+    to authenticated MCP clients). Ownership follows the per-user thread
+    repository: a foreign user's thread is not found."""
+
+    async def _propose_delete(self, mcp_base_url, client, users, stub_llm) -> tuple[str, str]:
+        """Script the assistant to propose a delete; return (thread_id, agent_name)."""
+        doomed = await _create_doomed_agent(client, users)
+        await configure_llm_credentials(client, users["a"]["headers"])
+        stub_llm.script(assistant_tool_call("composable_agents_delete", {"agent_name": doomed}))
+
+        propose = await call_mcp_tool(
+            mcp_base_url,
+            users["a"]["headers"],
+            "composable_agents_run",
+            {"agent_name": BUILTIN_NAME, "message": "clean up"},
+        )
+        assert propose["ok"], f"proposing run failed: {propose}"
+        thread_id = propose["result"]["thread_id"]
+        assert propose["result"]["message"].get("status") == "awaiting_hitl"
+        return thread_id, doomed
+
+    async def test_approve_via_mcp_tool_executes_exactly_one_delete(self, mcp_base_url, client, users, stub_llm):
+        thread_id, doomed = await self._propose_delete(mcp_base_url, client, users, stub_llm)
+
+        approve = await call_mcp_tool(
+            mcp_base_url,
+            users["a"]["headers"],
+            "composable_threads_hitl_resume",
+            {"thread_id": thread_id, "decisions": [{"tool_call_id": "call_1", "action": "approve"}]},
+        )
+        assert approve["ok"], f"MCP approve must succeed: {approve}"
+        payload = approve["result"]
+        assert payload.get("thread_id") == thread_id
+        assert payload.get("message", {}).get("status") != "awaiting_hitl", "resumed turn must terminate"
+
+        listing = await client.get("/api/v1/agents", headers=users["a"]["headers"])
+        assert doomed not in {a["name"] for a in listing.json()}, "MCP approve must execute the deletion"
+
+    async def test_reject_via_mcp_tool_keeps_resource_intact(self, mcp_base_url, client, users, stub_llm):
+        thread_id, doomed = await self._propose_delete(mcp_base_url, client, users, stub_llm)
+
+        reject = await call_mcp_tool(
+            mcp_base_url,
+            users["a"]["headers"],
+            "composable_threads_hitl_resume",
+            {"thread_id": thread_id, "decisions": [{"tool_call_id": "call_1", "action": "reject"}]},
+        )
+        assert reject["ok"], f"MCP reject must succeed: {reject}"
+
+        listing = await client.get("/api/v1/agents", headers=users["a"]["headers"])
+        assert doomed in {a["name"] for a in listing.json()}, "MCP reject must leave the resource intact"
+
+    async def test_foreign_thread_resume_is_not_authorized(self, mcp_base_url, client, users, stub_llm):
+        thread_id, _doomed = await self._propose_delete(mcp_base_url, client, users, stub_llm)
+
+        foreign = await call_mcp_tool(
+            mcp_base_url,
+            users["b"]["headers"],
+            "composable_threads_hitl_resume",
+            {"thread_id": thread_id, "decisions": [{"tool_call_id": "call_1", "action": "approve"}]},
+        )
+        assert not foreign["ok"], "a foreign user must not resume another user's thread"
+
+    async def test_empty_decisions_are_rejected(self, mcp_base_url, client, users, stub_llm):
+        thread_id, _doomed = await self._propose_delete(mcp_base_url, client, users, stub_llm)
+
+        empty = await call_mcp_tool(
+            mcp_base_url,
+            users["a"]["headers"],
+            "composable_threads_hitl_resume",
+            {"thread_id": thread_id, "decisions": []},
+        )
+        assert not empty["ok"], "an empty decisions list must be rejected, not silently no-op"
