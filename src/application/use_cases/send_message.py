@@ -75,6 +75,10 @@ def _validate_turn_request(
     """
     if is_hitl and decisions is None and action not in {"approve", "reject", "edit"}:
         raise InvalidHitlActionError(ErrorMessage.INVALID_HITL_ACTION.format(action=action))
+    if is_hitl and decisions is not None and not decisions:
+        # The request layer rejects the empty list (REQ chat contract); this
+        # guard extends the same rule to every caller (MCP tools included).
+        raise InvalidHitlActionError(ErrorMessage.INVALID_HITL_ACTION.format(action="empty-decisions"))
     if not is_hitl and not message and prepared is None:
         # Legacy contract preserved: a turn must carry a message, HITL fields
         # or prepared attachments.
@@ -144,9 +148,7 @@ class SendMessageUseCase:
         thread = None
         try:
             thread = await self._threads.get(thread_id)
-            runner = await self._registry.get_runner(
-                thread.agent_name, reasoning_effort=reasoning_effort
-            )
+            runner = await self._registry.get_runner(thread.agent_name, reasoning_effort=reasoning_effort)
 
             if not is_hitl:
                 final_message = await self._run_human_turn(thread_id, thread, runner, message, prepared)

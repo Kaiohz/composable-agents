@@ -17,6 +17,7 @@ from src.application.responses.trace_usage import TopRunsResponse, TraceUsageRes
 from src.application.responses.traces import TraceListResponse
 from src.domain.entities.agent_config_metadata import AgentConfigMetadata
 from src.domain.entities.llm_usage_run import LlmUsageRun
+from src.domain.entities.message import Message
 from src.domain.entities.model_metadata import ModelMetadata
 from src.domain.entities.registered_mcp_server import RegisteredMcpServer
 from src.domain.entities.trace_event import TraceEvent
@@ -57,6 +58,13 @@ class McpDeleteResult(BaseModel):
     """Confirmation payload of a destructive delete tool."""
 
     deleted: str
+
+
+class McpHitlResumeResult(BaseModel):
+    """Result of the MCP HITL resume tool: the resumed thread and its final Message."""
+
+    thread_id: str
+    message: Message
 
 
 class McpUpsertResult(BaseModel):
