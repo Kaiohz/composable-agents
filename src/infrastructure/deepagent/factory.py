@@ -610,7 +610,7 @@ async def _resolve_referenced_subagent(
 
     subagent_model = await _resolve_subagent_model(sa, ref, llm_credentials_resolver, model_resolver)
 
-    return {
+    spec: dict = {
         "name": sa.name,
         "description": sa.description,
         "system_prompt": system_prompt,
@@ -618,6 +618,12 @@ async def _resolve_referenced_subagent(
         "tools": all_tools,
         "response_format": sa.response_format if sa.response_format else ref.response_format,
     }
+    interrupt_on = _resolve_interrupt_on(ref)
+    if interrupt_on:
+        # The referenced agent's HITL rules gate the subagent too
+        # (deepagents wires a HumanInTheLoopMiddleware per subagent spec).
+        spec["interrupt_on"] = interrupt_on
+    return spec
 
 
 async def _resolve_reference_mcp_tools(
