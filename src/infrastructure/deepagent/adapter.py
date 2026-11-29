@@ -54,6 +54,26 @@ logger = logging.getLogger(__name__)
 # (type, name, content, metadata)
 ClassifiedEvent = tuple[TraceEventType, str | None, str | None, dict[str, Any] | None]
 
+# Reject finality: after an owner rejects a gated operation, retries of the
+# SAME tool (a new tool_call id, a new sub-agent delegation, different
+# arguments) are auto-rejected without a new owner decision. Past this many
+# automatic rejections the run is terminated instead of looping forever.
+HITL_MAX_AUTO_REJECTS = 2
+
+_AUTO_REJECT_MESSAGE = (
+    "OWNER AUTO-REJECT: the owner already rejected `{name}` in this thread. "
+    "The tool was not executed. Do NOT attempt this operation again — not with "
+    "these arguments, not with different arguments, not through another "
+    "sub-agent. Cancel the current objective, write a short run record, and "
+    "END your turn."
+)
+_AUTO_REJECT_FINAL_MESSAGE = (
+    "OWNER AUTO-REJECT (FINAL WARNING): the owner already rejected `{name}` "
+    "and this automatic rejection is the last one. The tool was not executed. "
+    "Another attempt will TERMINATE this run with an error. Stop the current "
+    "objective now, write a short run record, and END your turn."
+)
+
 
 def _interrupt_preserving_error_handler(error: Exception) -> str:
     """Surface any tool error to the model — except interrupt signals.
@@ -835,7 +855,7 @@ class DeepAgentRunner(AgentRunner):
                     TraceEventType.HITL_DECISION,
                     decision.action,
                     decision.reason,
-                    {"tool_call_id": tc_id, "edits": decision.edits},
+                    {"tool_call_id": tc_id, "edits": decision.edits, "tool_name": _ar.get("name")},
                 )
             )
         return positional, leading_events
@@ -950,10 +970,15 @@ class DeepAgentRunner(AgentRunner):
             for decision, action_request in zip(decisions, action_requests, strict=True)
         ]
 
-    async def _prepare_resume_input(self, thread_id: str, decisions: list[HitlDecision]):
+    async def _prepare_resume_input(
+        self, thread_id: str, decisions: list[HitlDecision]
+    ) -> tuple[Any, list[ClassifiedEvent], set[str], list[tuple[str, dict]]]:
         """Read the pending interrupt state and build the resume ``Command`` + leading events.
 
-        Returns ``(graph_input, leading_events, resume_decided_ids)``.
+        Returns:
+            ``(graph_input, leading_events, resume_decided_ids, pairs)`` where
+            ``pairs`` are the ordered ``(tool_call_id, action_request)`` pairs
+            of the pending gates (consumed by the reject-finality guard).
 
         Raises:
             AgentError: When there is no pending interrupt, no AIMessage with
@@ -979,7 +1004,7 @@ class DeepAgentRunner(AgentRunner):
         # ``Command``'s TypeVar is bound to Hashable and does not describe the
         # resume payload shape; the graph consumes it untyped (Any).
         graph_input: Any = Command(resume={"decisions": positional})
-        return graph_input, leading_events, resume_decided_ids
+        return graph_input, leading_events, resume_decided_ids, pairs
 
     @staticmethod
     def _interrupt_action_requests(interrupt, last_ai) -> list[dict]:
@@ -1052,11 +1077,205 @@ class DeepAgentRunner(AgentRunner):
         )
         return final_message, trace
 
+    @staticmethod
+    def _effective_ban(
+        banned_tools: frozenset[str], pairs: list[tuple[str, dict]], decisions: list[HitlDecision]
+    ) -> set[str]:
+        """The caller's ban plus this resume's decisions, resolved by tool_call_id.
+
+        ``pairs`` is graph-ordered while ``decisions`` is client-ordered, so
+        the decisions are matched by ``tool_call_id`` exactly like the rest of
+        the resume validation. A reject extends the ban; an explicit approve
+        un-bans (the owner changed their mind about a previously rejected
+        operation, e.g. in a mixed park).
+        """
+        ban = set(banned_tools)
+        by_id = {decision.tool_call_id: decision for decision in decisions}
+        for tc_id, action_request in pairs:
+            decision = by_id.get(tc_id)
+            name = action_request.get("name")
+            if decision is None or not name:
+                continue
+            if decision.action == "reject":
+                ban.add(name)
+            else:
+                ban.discard(name)
+        return ban
+
+    async def _stream_resume_round(
+        self,
+        thread_id: str,
+        config: RunnableConfig,
+        turn_id: str,
+        round_input: Any,
+        round_leading: list[ClassifiedEvent],
+        round_ids: set[str] | None,
+        trace: list[TraceEvent],
+    ) -> Message | None:
+        """Stream ONE resume round, appending its events to ``trace``.
+
+        Returns the round's final Message (from its trailing AI_MESSAGE event,
+        or the ainvoke fallback when none was emitted). Returns ``None`` when
+        ``astream`` is not an async iterable (non-streaming backend or test
+        double) — the caller decides the fallback.
+        """
+        streamed: Message | None = None
+        try:
+            async for event in self._collect_trace(thread_id, config, turn_id, round_input, round_leading, round_ids):
+                trace.append(event)
+                if event.type == TraceEventType.AI_MESSAGE:
+                    streamed = Message.from_trace_event(event)
+        except TypeError:
+            return None
+        if streamed is None:
+            # Fallback: no AI_MESSAGE emitted; build the response from ainvoke.
+            result = await asyncio.wait_for(
+                self._graph.ainvoke(round_input, config=config),
+                timeout=self._invoke_timeout,
+            )
+            streamed = await self._build_response(result, config, None, round_ids)
+        return streamed
+
+    def _parked_gates(self, state) -> tuple[list[dict], set[str]] | None:
+        """The pending interrupt's action requests and their tool names.
+
+        Args:
+            state: The graph state snapshot of the resumed thread.
+
+        Returns:
+            ``(action_requests, names)``, or ``None`` when nothing is parked
+            (no interrupt, no readable last AIMessage, or no named gates).
+        """
+        interrupts = getattr(state, "interrupts", None) or ()
+        if not interrupts:
+            return None
+        values = getattr(state, "values", None) or {}
+        last_ai = self._last_ai_message(values.get("messages", []) or [])
+        if last_ai is None:
+            return None
+        action_requests = self._interrupt_action_requests(interrupts[0], last_ai)
+        names = {str(name) for name in (ar.get("name") for ar in action_requests) if name}
+        if not names:
+            return None
+        return action_requests, names
+
+    async def _banned_retry_round(
+        self, thread_id: str, config: RunnableConfig, ban: set[str], round_number: int
+    ) -> tuple[Any, list[ClassifiedEvent]] | None:
+        """Detect a parked retry of a banned tool and build its auto-reject round.
+
+        Returns:
+            ``(graph_input, leading_events)`` for the auto-reject round, or
+            ``None`` when the parked gate must surface to the owner instead
+            (nothing parked, or a NEW tool among the gates).
+
+        Args:
+            thread_id: Conversation thread identifier (logging).
+            config: LangGraph runnable config of the resumed thread.
+            ban: Tool names the owner rejected in this turn chain.
+            round_number: The upcoming auto-reject round (drives the
+                escalation message and the termination cap).
+
+        Raises:
+            AgentError: When the agent re-attempted a banned operation more
+                than :data:`HITL_MAX_AUTO_REJECTS` times — the run terminates
+                with an explicit error naming the looping tools instead of
+                looping forever.
+        """
+        state = await self._aget_state(config)
+        parked = self._parked_gates(state)
+        if parked is None:
+            return None
+        action_requests, names = parked
+        if not names.issubset(ban):
+            return None  # a NEW gate: surface it to the owner
+        if round_number > HITL_MAX_AUTO_REJECTS:
+            raise AgentError(
+                ErrorMessage.AGENT_HITL_REJECT_LOOP.format(
+                    tools=", ".join(sorted(names)),
+                    auto_rejects=round_number - 1,
+                )
+            )
+        template = _AUTO_REJECT_MESSAGE if round_number < HITL_MAX_AUTO_REJECTS else _AUTO_REJECT_FINAL_MESSAGE
+        logger.info(LogMessage.HITL_AUTO_REJECT, thread_id, round_number, ", ".join(sorted(names)))
+        # One positional reject per pending action request (parallel calls may
+        # share a tool name).
+        graph_input: Any = Command(
+            resume={
+                "decisions": [
+                    {"type": "reject", "message": template.format(name=ar.get("name"))} for ar in action_requests
+                ]
+            }
+        )
+        leading_events: list[ClassifiedEvent] = [
+            (
+                TraceEventType.HITL_DECISION,
+                "reject",
+                template.format(name=name),
+                {"tool_call_id": None, "edits": None, "tool_name": name, "auto": True, "round": round_number},
+            )
+            for name in sorted(names)
+        ]
+        return graph_input, leading_events
+
+    @staticmethod
+    def _attach_partial_trace(error: AgentError, trace: list[TraceEvent]) -> None:
+        """Attach the partial trace to a failed resume's error.
+
+        The partial trace (owner decisions + automatic rejections) outlives
+        the failure: the use case persists it so the audit trail and the
+        cross-resume ban derivation keep their source.
+        """
+        if trace:
+            error.partial_trace = trace  # type: ignore[attr-defined]
+
+    async def _recover_unstreamable_round(
+        self,
+        thread_id: str,
+        turn_id: str,
+        config: RunnableConfig,
+        leading_events: list[ClassifiedEvent],
+        resume_decided_ids: set[str],
+        auto_rounds: int,
+        trace: list[TraceEvent],
+    ) -> Message:
+        """Recover the FIRST round when the graph cannot stream.
+
+        A non-streaming backend or test double only ever affects the first
+        round (real graphs always stream). A reject-finality auto round that
+        cannot stream fails LOUD instead of silently re-parking the thread on
+        the banned gate — the exact bug the finality guard exists for.
+
+        Args:
+            thread_id: Conversation thread identifier.
+            turn_id: Identifier grouping all events of this turn.
+            config: LangGraph runnable config of the resumed thread.
+            leading_events: The first round's leading events.
+            resume_decided_ids: The first round's decided tool_call ids.
+            auto_rounds: Auto-reject rounds completed so far.
+            trace: The accumulated trace (the fallback events are appended).
+
+        Raises:
+            AgentError: On an unstreamable auto-reject round.
+        """
+        if auto_rounds > 0:
+            raise AgentError(
+                ErrorMessage.AGENT_HITL_RESUME_ERROR.format(
+                    error="a reject-finality auto-reject round could not stream"
+                )
+            )
+        final_message, fallback_trace = await self._build_resume_trace_fallback(
+            thread_id, turn_id, config, leading_events, resume_decided_ids
+        )
+        trace.extend(fallback_trace)
+        return final_message
+
     async def resume_hitl(
         self,
         thread_id: str,
         decisions: list[HitlDecision],
         turn_id: str,
+        banned_tools: frozenset[str] = frozenset(),
     ) -> tuple[Message, list[TraceEvent]]:
         """Resume a paused HITL turn with the human decisions.
 
@@ -1065,52 +1284,84 @@ class DeepAgentRunner(AgentRunner):
         ``Command(resume={"decisions": ...})``, streams the resume to collect the
         trace, then returns the final Message + the full trace.
 
+        Reject finality: when a resumed run parks again on a gate whose tool
+        was already rejected — by this resume's decisions or by
+        ``banned_tools`` (tools the owner rejected earlier in this turn
+        chain) — the retry is AUTO-REJECTED (the owner is never asked to
+        decide the same operation twice in one turn). After
+        :data:`HITL_MAX_AUTO_REJECTS` automatic rejections a further
+        re-attempt terminates the run with an explicit error. A park on a
+        NEW tool still surfaces normally.
+
         Args:
             thread_id: Conversation thread identifier.
             decisions: One :class:`HitlDecision` per interrupted tool call.
             turn_id: Identifier grouping all events of this turn.
+            banned_tools: Tool names the owner rejected earlier in this
+                turn chain (see
+                :func:`~src.domain.services.chat.hitl_ban`).
 
         Returns:
             Tuple ``(final_message, trace_events)``.
 
         Raises:
             AgentError: When there is no pending interrupt, an unknown
-                tool_call_id is referenced, decisions are missing, or on graph
-                failure.
+                tool_call_id is referenced, decisions are missing, on graph
+                failure, or when the agent keeps re-attempting a rejected
+                operation past the automatic-rejection cap.
         """
         config = self._build_config(thread_id)
         logger.info(LogMessage.HITL_RESUME, thread_id, len(decisions))
+        trace: list[TraceEvent] = []
         try:
             start = time.monotonic()
-            graph_input, leading_events, resume_decided_ids = await self._prepare_resume_input(thread_id, decisions)
+            graph_input, leading_events, resume_decided_ids, pairs = await self._prepare_resume_input(
+                thread_id, decisions
+            )
+            ban = self._effective_ban(banned_tools, pairs, decisions)
 
-            trace: list[TraceEvent] = []
             final_message: Message | None = None
-            try:
-                async for event in self._collect_trace(
-                    thread_id, config, turn_id, graph_input, leading_events, resume_decided_ids
-                ):
-                    trace.append(event)
-                    if event.type == TraceEventType.AI_MESSAGE:
-                        final_message = Message.from_trace_event(event)
-            except TypeError:
-                # ``astream`` returned a non-async-iterable (e.g. a coroutine
-                # from a non-streaming backend or an unconfigured test double).
-                final_message, trace = await self._build_resume_trace_fallback(
-                    thread_id, turn_id, config, leading_events, resume_decided_ids
+            auto_rounds = 0
+            round_input: Any = graph_input
+            round_leading: list[ClassifiedEvent] = leading_events
+            round_ids: set[str] | None = resume_decided_ids
+            while True:
+                streamed = await self._stream_resume_round(
+                    thread_id, config, turn_id, round_input, round_leading, round_ids, trace
                 )
+                if streamed is None:
+                    # Non-streaming backend / test double: the first round
+                    # falls back to ainvoke; a reject-finality auto round
+                    # fails LOUD instead of silently re-parking the thread
+                    # on the banned gate (the exact bug this guard fixes).
+                    final_message = await self._recover_unstreamable_round(
+                        thread_id, turn_id, config, leading_events, resume_decided_ids, auto_rounds, trace
+                    )
+                    break
+                final_message = streamed
+                if final_message.status != MessageStatus.AWAITING_HITL:
+                    break
+
+                # Reject finality guard — see the docstring.
+                auto = await self._banned_retry_round(thread_id, config, ban, auto_rounds + 1)
+                if auto is None:
+                    break
+                auto_rounds += 1
+                round_input, round_leading = auto
+                # Positional auto-decisions carry no client ids; a None set
+                # keeps the parked-status derivation conservative (any new
+                # interrupt re-enters the guard).
+                round_ids = None
             elapsed = time.monotonic() - start
             if final_message is None:
-                # Fallback: no AI_MESSAGE emitted; build response directly from ainvoke.
-                result = await asyncio.wait_for(
-                    self._graph.ainvoke(graph_input, config=config),
-                    timeout=self._invoke_timeout,
-                )
-                final_message = await self._build_response(result, config, None, resume_decided_ids)
+                raise AgentError(ErrorMessage.AGENT_HITL_RESUME_ERROR.format(error="no final message produced"))
             logger.info(LogMessage.HITL_RESUME_COMPLETE, thread_id, elapsed, final_message.status)
             return final_message, trace
-        except AgentError:
+        except AgentError as e:
+            self._attach_partial_trace(e, trace)
             raise
         except Exception as e:
             logger.exception(LogMessage.HITL_RESUME_ERROR_LOG)
-            raise AgentError(ErrorMessage.AGENT_HITL_RESUME_ERROR.format(error=e)) from e
+            error = AgentError(ErrorMessage.AGENT_HITL_RESUME_ERROR.format(error=e))
+            self._attach_partial_trace(error, trace)
+            raise error from e

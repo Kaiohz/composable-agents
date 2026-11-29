@@ -81,3 +81,21 @@ class TraceEventRepository(ABC):
             ordered by timestamp (oldest first).
         """
         ...
+
+    @abstractmethod
+    async def list_decision_events(self, thread_id: str) -> list[TraceEvent]:
+        """List only HUMAN_MESSAGE + HITL_DECISION events for a thread.
+
+        The reject-finality ban derivation consumes exactly these two types:
+        a HUMAN_MESSAGE resets the ban chain, a reject HITL_DECISION extends
+        it. Filtering at the query keeps the derivation off the full-thread
+        scan (a long-running thread accumulates tens of thousands of events).
+
+        Args:
+            thread_id: Parent thread id.
+
+        Returns:
+            A list of TraceEvent filtered to HUMAN_MESSAGE + HITL_DECISION,
+            ordered by timestamp (oldest first).
+        """
+        ...

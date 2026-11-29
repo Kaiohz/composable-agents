@@ -197,6 +197,35 @@ class PostgresTraceEventRepository(TraceEventRepository):
             except SQLAlchemyError as e:
                 raise StorageError(ErrorMessage.TRACE_FAILED_LIST.format(thread_id=thread_id, error=e)) from e
 
+    async def list_decision_events(self, thread_id: str) -> list[TraceEvent]:
+        """List only HUMAN_MESSAGE + HITL_DECISION events for a thread.
+
+        Args:
+            thread_id: Parent thread id.
+
+        Returns:
+            A list of TraceEvent filtered to HUMAN_MESSAGE + HITL_DECISION,
+            ordered by timestamp (oldest first).
+
+        Raises:
+            StorageError: On infrastructure failure.
+        """
+        async with AsyncSession(self._engine, expire_on_commit=False) as session:
+            try:
+                result = await session.execute(
+                    select(TraceEventModel)
+                    .where(TraceEventModel.thread_id == thread_id)
+                    .where(
+                        TraceEventModel.type.in_(
+                            [TraceEventType.HUMAN_MESSAGE.value, TraceEventType.HITL_DECISION.value]
+                        )
+                    )
+                    .order_by(TraceEventModel.timestamp, TraceEventModel.sequence)
+                )
+                return [_model_to_event(m) for m in result.scalars().all()]
+            except SQLAlchemyError as e:
+                raise StorageError(ErrorMessage.TRACE_FAILED_LIST.format(thread_id=thread_id, error=e)) from e
+
     @staticmethod
     def _to_model(event: TraceEvent, *, user_id: str = "") -> TraceEventModel:
         """Convert a domain TraceEvent to its ORM model.

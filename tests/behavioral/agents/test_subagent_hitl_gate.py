@@ -131,7 +131,7 @@ class TestSubagentHitlGate:
             json={"decisions": [{"tool_call_id": GATED_CALL_ID, "action": "approve"}]},
         )
         assert approve.status_code == 200, f"approve decision failed: {approve.text}"
-        assert CALLS == ["alpha"], "approve must execute the gated tool exactly once"
+        assert CALLS == ["action:alpha"], "approve must execute the gated tool exactly once"
         assert approve.json().get("status") != "awaiting_hitl", "the resumed turn must terminate"
 
     async def test_reject_leaves_the_gated_tool_unexecuted(self, client, users, stub_llm):

@@ -176,7 +176,8 @@ class TestSendMessageUseCase:
 
         captured_turn_ids: list[str] = []
 
-        async def _resume(_tid: str, _decisions, turn_id: str):
+        async def _resume(_tid: str, _decisions, turn_id: str, banned_tools=frozenset()):
+            assert isinstance(banned_tools, frozenset), "the use case must pass a frozenset ban"
             captured_turn_ids.append(turn_id)
             hitl_decision_event = _hitl_decision_event(_tid, turn_id, "approve", "tc-1", seq=0)
             ai_event = _ai_event(_tid, turn_id, final_message, seq=1)
@@ -210,7 +211,8 @@ class TestSendMessageUseCase:
 
         captured_turn_ids: list[str] = []
 
-        async def _resume1(_tid: str, _decisions, turn_id: str):
+        async def _resume1(_tid: str, _decisions, turn_id: str, banned_tools=frozenset()):
+            assert isinstance(banned_tools, frozenset), "the use case must pass a frozenset ban"
             captured_turn_ids.append(turn_id)
             return msg1, [
                 _hitl_decision_event(_tid, turn_id, "approve", "tc-1", seq=0),
@@ -220,7 +222,8 @@ class TestSendMessageUseCase:
         mock_agent_runner.resume_hitl.side_effect = _resume1
         await use_case.execute(thread.id, decisions=[HitlDecision(tool_call_id="tc-1", action="approve")])
 
-        async def _resume2(_tid: str, _decisions, turn_id: str):
+        async def _resume2(_tid: str, _decisions, turn_id: str, banned_tools=frozenset()):
+            assert isinstance(banned_tools, frozenset), "the use case must pass a frozenset ban"
             captured_turn_ids.append(turn_id)
             return msg2, [
                 _hitl_decision_event(_tid, turn_id, "approve", "tc-2", seq=0),

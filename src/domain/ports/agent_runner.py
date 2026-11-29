@@ -60,7 +60,11 @@ class AgentRunner(ABC):
 
     @abstractmethod
     async def resume_hitl(
-        self, thread_id: str, decisions: list[HitlDecision], turn_id: str
+        self,
+        thread_id: str,
+        decisions: list[HitlDecision],
+        turn_id: str,
+        banned_tools: frozenset[str] = frozenset(),
     ) -> tuple[Message, list[TraceEvent]]:
         """Resume a paused HITL turn with the human decisions.
 
@@ -69,6 +73,9 @@ class AgentRunner(ABC):
             decisions: One :class:`HitlDecision` per interrupted tool call, in
                 the positional order of the pending action requests.
             turn_id: Identifier grouping all events of this turn.
+            banned_tools: Tool names the owner rejected earlier in this turn
+                chain — retries of these are auto-rejected instead of
+                surfacing a new gate (reject finality).
 
         Returns:
             A tuple ``(final_message, trace_events)`` where ``final_message``
@@ -79,7 +86,12 @@ class AgentRunner(ABC):
         Raises:
             AgentError: When there is no pending interrupt, when a decision
                 references an unknown tool call id, when decisions are missing
-                for some interrupted tool calls, or on graph failure.
+                for some interrupted tool calls, when on graph failure, or when
+                the agent keeps re-attempting a rejected operation past the
+                automatic-rejection cap. A failed resume may still have
+                produced trace events (the owner's decision and any automatic
+                rejections): they are attached to the raised error as a
+                ``partial_trace`` attribute for the caller to persist.
         """
         ...
 

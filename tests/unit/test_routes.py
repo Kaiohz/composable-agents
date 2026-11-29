@@ -145,7 +145,8 @@ def mock_runner():
             ],
         )
 
-    async def _resume_hitl(_thread_id: str, decisions, _turn_id: str):
+    async def _resume_hitl(_thread_id: str, decisions, _turn_id: str, banned_tools=frozenset()):
+        assert isinstance(banned_tools, frozenset), "the use case must pass a frozenset ban"
         if not decisions:
             return Message(role=MessageRole.AI, content="", status=MessageStatus.COMPLETED), []
         action = decisions[0].action

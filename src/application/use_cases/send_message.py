@@ -3,7 +3,8 @@
 The use case depends on TraceEventRepository + the runner API
 ``invoke(thread_id, message, turn_id) -> (Message, list[TraceEvent])`` and the
 unified HITL resume method
-``resume_hitl(thread_id, decisions, turn_id) -> (Message, list[TraceEvent])``.
+``resume_hitl(thread_id, decisions, turn_id, banned_tools=...) ->
+(Message, list[TraceEvent])``.
 The full trace is persisted in a single batch via ``trace_repo.add_batch`` for
 both the human-message and the HITL resume paths.
 
@@ -32,6 +33,7 @@ from src.domain.entities.hitl_decision import HitlDecision
 from src.domain.entities.human_turn import HumanTurnContent
 from src.domain.entities.message import Message, MessageStatus
 from src.domain.entities.prepared_chat_turn import PreparedChatTurn
+from src.domain.errors.agent import AgentError
 from src.domain.errors.attachment import AttachmentValidationError
 from src.domain.errors.hitl import InvalidHitlActionError
 from src.domain.errors.messages import ErrorMessage
@@ -40,6 +42,7 @@ from src.domain.ports.agent_registry import AgentRegistry
 from src.domain.ports.temporary_document_cleaner import TemporaryDocumentCleaner
 from src.domain.ports.thread_repository import ThreadRepository
 from src.domain.ports.trace_event_repository import TraceEventRepository
+from src.domain.services.chat.hitl_ban import banned_tools_since_last_human_message
 
 if TYPE_CHECKING:
     from src.application.services.chat_attachments_service import ChatAttachmentsService
@@ -201,18 +204,59 @@ class SendMessageUseCase:
         edits: dict[str, Any] | None,
         decisions: list[HitlDecision] | None,
     ) -> Message:
-        """Resume a HITL turn with the decisions and return the AI Message."""
+        """Resume a HITL turn with the decisions and return the AI Message.
+
+        Reject finality: the tools the owner rejected earlier in this turn
+        chain (derived from the thread's trace events — see
+        :func:`banned_tools_since_last_human_message`) are passed to the
+        runner so retries are auto-rejected instead of re-parking the
+        thread on the same operation.
+        """
         if decisions is None:
             decisions = [HitlDecision(tool_call_id=tool_call_id, action=action, reason=reason, edits=edits)]  # type: ignore[arg-type]
 
         logger.info(LogMessage.CHAT_HITL_RECEIVED, thread_id, thread.agent_name, "decisions", len(decisions))
         turn_id = str(uuid.uuid4())
         start = time.monotonic()
-        final_message, trace = await runner.resume_hitl(thread_id, decisions, turn_id)
+        banned_tools = await self._banned_tools(thread_id)
+        try:
+            final_message, trace = await runner.resume_hitl(thread_id, decisions, turn_id, banned_tools=banned_tools)
+        except AgentError as error:
+            # A failed resume still produced trace events (the owner's decision
+            # and any automatic rejections) — persist them so the audit trail
+            # and the cross-resume ban derivation keep their source. Best
+            # effort: a persist failure never masks the original error.
+            partial_trace = getattr(error, "partial_trace", None)
+            if partial_trace:
+                await self._persist_partial_trace(thread_id, partial_trace)
+            raise
         await self._trace_repo.add_batch(thread_id, trace)
         elapsed = time.monotonic() - start
         logger.info(LogMessage.CHAT_HITL_COMPLETE, thread_id, thread.agent_name, elapsed, final_message.status)
         return final_message
+
+    async def _persist_partial_trace(self, thread_id: str, partial_trace: list) -> None:
+        """Persist a failed resume's partial trace — best effort, never raises."""
+        try:
+            await self._trace_repo.add_batch(thread_id, partial_trace)
+        except Exception:
+            logger.exception(LogMessage.CHAT_HITL_PARTIAL_TRACE_PERSIST_FAILED, thread_id)
+
+    async def _banned_tools(self, thread_id: str) -> frozenset[str]:
+        """Tool names the owner rejected since the last human message.
+
+        Reads only HUMAN_MESSAGE + HITL_DECISION events (a long-running
+        thread accumulates tens of thousands of events — the full-thread
+        scan is not an option per resume). Best-effort: a trace read failure
+        degrades to an empty ban (the run behaves as before) rather than
+        blocking the owner's decision.
+        """
+        try:
+            events = await self._trace_repo.list_decision_events(thread_id)
+        except Exception:
+            logger.exception(LogMessage.CHAT_HITL_BAN_DERIVATION_FAILED, thread_id)
+            return frozenset()
+        return banned_tools_since_last_human_message(events)
 
     async def _cleanup_turn_documents(
         self,
