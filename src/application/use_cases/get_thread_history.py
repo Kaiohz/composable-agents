@@ -10,9 +10,35 @@ from collections import defaultdict
 
 from src.application.responses.thread_history import ThreadHistory, Turn
 from src.domain.entities.message import Message
-from src.domain.entities.trace_event import TraceEventType
+from src.domain.entities.trace_event import TraceEvent, TraceEventType
 from src.domain.ports.thread_repository import ThreadRepository
 from src.domain.ports.trace_event_repository import TraceEventRepository
+
+
+def project_turn(turn_id: str, events: list[TraceEvent]) -> Turn:
+    """Project one turn's chronological events into the history Turn DTO.
+
+    A multi-round HITL resume emits several AI_MESSAGE events in one turn
+    (one per intermediate park + the final one) — the LAST is the turn's
+    authoritative final message; the intermediate parks stay visible as
+    events.
+    """
+    human_ev = next((e for e in events if e.type is TraceEventType.HUMAN_MESSAGE), None)
+    ai_events = [e for e in events if e.type is TraceEventType.AI_MESSAGE]
+    ai_ev = ai_events[-1] if ai_events else None
+    final_ai_id = ai_ev.id if ai_ev is not None else None
+    intermediate = [
+        e
+        for e in events
+        if e.type is not TraceEventType.HUMAN_MESSAGE
+        and (e.type is not TraceEventType.AI_MESSAGE or e.id != final_ai_id)
+    ]
+    return Turn(
+        turn_id=turn_id,
+        human_message=Message.from_trace_event(human_ev) if human_ev else None,
+        ai_message=Message.from_trace_event(ai_ev) if ai_ev else None,
+        events=intermediate,
+    )
 
 
 class GetThreadHistoryUseCase:
@@ -50,21 +76,6 @@ class GetThreadHistoryUseCase:
 
         turns: list[Turn] = []
         for turn_id in turn_order:
-            events = turns_map[turn_id]
-            human_ev = next((e for e in events if e.type == TraceEventType.HUMAN_MESSAGE), None)
-            ai_ev = next((e for e in events if e.type == TraceEventType.AI_MESSAGE), None)
-            human_msg = Message.from_trace_event(human_ev) if human_ev else None
-            ai_msg = Message.from_trace_event(ai_ev) if ai_ev else None
-            intermediate = [
-                e for e in events if e.type not in (TraceEventType.HUMAN_MESSAGE, TraceEventType.AI_MESSAGE)
-            ]
-            turns.append(
-                Turn(
-                    turn_id=turn_id,
-                    human_message=human_msg,
-                    ai_message=ai_msg,
-                    events=intermediate,
-                )
-            )
+            turns.append(project_turn(turn_id, turns_map[turn_id]))
 
         return ThreadHistory(thread=thread, turns=turns)
