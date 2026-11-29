@@ -60,8 +60,13 @@ class McpDeleteResult(BaseModel):
     deleted: str
 
 
-class McpHitlResumeResult(BaseModel):
-    """Result of the MCP HITL resume tool: the resumed thread and its final Message."""
+class McpThreadTurnResult(BaseModel):
+    """Result of an MCP-driven thread turn: the thread and the turn's final Message.
+
+    Shared by ``composable_threads_send_message`` (a human message continues
+    the conversation) and ``composable_threads_hitl_resume`` (HITL decisions
+    resume an interrupted turn).
+    """
 
     thread_id: str
     message: Message
