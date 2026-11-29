@@ -708,6 +708,23 @@ def assistant_tool_call(name: str, arguments: dict, text: str | None = None, cal
     }
 
 
+def assistant_tool_calls(*calls: dict, text: str | None = None) -> dict:
+    """An OpenAI assistant message carrying several tool calls at once.
+
+    Each ``calls`` item is a ``(name, arguments, call_id)`` tuple — the
+    parallel-call shape a model produces when it proposes several gated
+    operations in one message (mixed HITL parks).
+    """
+    return {
+        "role": "assistant",
+        "content": text,
+        "tool_calls": [
+            {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
+            for name, arguments, call_id in calls
+        ],
+    }
+
+
 def assistant_text(text: str) -> dict:
     """A plain final assistant message."""
     return {"role": "assistant", "content": text}
