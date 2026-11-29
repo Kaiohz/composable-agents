@@ -26,7 +26,6 @@ from src.application.mcp.dto import (
     McpCronRunsList,
     McpCronsList,
     McpDeleteResult,
-    McpHitlResumeResult,
     McpModelsList,
     McpNamesList,
     McpPromptsList,
@@ -35,6 +34,7 @@ from src.application.mcp.dto import (
     McpSkillUsage,
     McpStoreFile,
     McpThreadsList,
+    McpThreadTurnResult,
     McpTraceEventsList,
     McpUpsertResult,
 )
@@ -713,7 +713,7 @@ def _register_threads_family(mcp, safe_mcp_call) -> None:
             list[dict],
             "one decision per interrupted tool call: {tool_call_id, action: approve|reject|edit, reason?, edits? (required for edit)}",
         ],
-    ) -> McpHitlResumeResult:
+    ) -> McpThreadTurnResult:
         """Submit HITL decisions (approve/edit/reject) for an owned thread's
         interrupted tool calls — the UI resume flow exposed to authenticated
         MCP clients.
@@ -728,7 +728,21 @@ def _register_threads_family(mcp, safe_mcp_call) -> None:
 
         parsed = [HitlDecision.model_validate(decision) for decision in decisions]
         message = await _deps().get_send_message_use_case().execute(thread_id, decisions=parsed)
-        return McpHitlResumeResult(thread_id=thread_id, message=message)
+        return McpThreadTurnResult(thread_id=thread_id, message=message)
+
+    @mcp.tool(name="composable_threads_send_message")
+    @safe_mcp_call
+    async def composable_threads_send_message(thread_id: str, message: str) -> McpThreadTurnResult:
+        """Send a human message to an owned thread and continue the conversation.
+
+        Ownership is enforced by the per-user thread repository (RLS): another
+        user's thread is not found. The agent continues the existing
+        conversation (the checkpointed graph state is restored) and the final
+        AI Message of the new turn is returned. HITL decisions for an
+        interrupted tool call use composable_threads_hitl_resume instead.
+        """
+        result = await _deps().get_send_message_use_case().execute(thread_id, message=message)
+        return McpThreadTurnResult(thread_id=thread_id, message=result)
 
 
 # ---------------------------------------------------------------------------

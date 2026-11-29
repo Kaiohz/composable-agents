@@ -60,6 +60,7 @@ EXPECTED_TOOLS = {
     "composable_threads_trace",
     "composable_threads_delete",
     "composable_threads_hitl_resume",
+    "composable_threads_send_message",
     "composable_traces_list",
     "composable_traces_usage",
     "composable_traces_top_runs",
