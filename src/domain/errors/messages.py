@@ -79,6 +79,11 @@ class ErrorMessage(StrEnum):
         "HITL resume failed: missing decision for {pending} interrupted tool call(s) "
         "(mismatch with provided {provided}) for thread {thread_id}."
     )
+    AGENT_HITL_REJECT_LOOP = (
+        "HITL run terminated: the owner rejected {tools} and the agent re-attempted the "
+        "operation after {auto_rejects} automatic rejections. Nothing was executed. "
+        "Send a new message to continue with different instructions."
+    )
     AGENT_STREAM_IDLE_TIMEOUT = (
         "Agent stream idle for {timeout}s (thread={thread_id}); aborting — a tool result "
         "was likely lost (flaky transport)."

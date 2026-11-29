@@ -237,6 +237,15 @@ class LogMessage(StrEnum):
     HITL_RESUME_COMPLETE = "[thread=%s] HITL resume complete, elapsed=%.2fs, status=%s"
     HITL_RESUME_ERROR_LOG = "HITL resume error"
     HITL_NO_PENDING_INTERRUPT = "[thread=%s] HITL resume aborted: no pending interrupt"
+    HITL_AUTO_REJECT = (
+        "[thread=%s] HITL auto-reject round %d: tools %s re-attempted a rejected operation"
+    )
+    CHAT_HITL_BAN_DERIVATION_FAILED = (
+        "[thread=%s] HITL banned-tools derivation failed — continuing with an empty ban"
+    )
+    CHAT_HITL_PARTIAL_TRACE_PERSIST_FAILED = (
+        "[thread=%s] HITL partial-trace persistence failed on a failed resume"
+    )
     CHECKPOINTER_POSTGRES_UNAVAILABLE = "Postgres checkpointer unavailable, falling back to MemorySaver: %s"
 
     # --- DeepAgent runner / ToolNode patching ---
