@@ -822,6 +822,43 @@ class DeepAgentRunner(AgentRunner):
             AgentError: On unknown tool_call_id or missing decision.
         """
         interrupted_ids = [tc_id for tc_id, _ in pairs]
+        by_id = self._decisions_by_id(decisions, interrupted_ids, thread_id)
+        tool_name_by_id = self._tool_name_by_id(pairs, last_ai_message)
+
+        positional: list[dict[str, Any]] = []
+        leading_events: list[ClassifiedEvent] = []
+        for tc_id, _ar in pairs:
+            decision = by_id[tc_id]
+            positional.append(self._decision_payload(decision, tc_id, tool_name_by_id))
+            leading_events.append(
+                (
+                    TraceEventType.HITL_DECISION,
+                    decision.action,
+                    decision.reason,
+                    {"tool_call_id": tc_id, "edits": decision.edits},
+                )
+            )
+        return positional, leading_events
+
+    @staticmethod
+    def _decisions_by_id(
+        decisions: list[HitlDecision],
+        interrupted_ids: list[str],
+        thread_id: str,
+    ) -> dict[str, HitlDecision]:
+        """Validate the human decisions against the pending gate ids.
+
+        Args:
+            decisions: Human decisions provided for this resume.
+            interrupted_ids: Tool_call ids of the pending gates.
+            thread_id: Thread id (for error messages).
+
+        Returns:
+            Decisions keyed by tool_call_id.
+
+        Raises:
+            AgentError: On an unknown tool_call_id or a missing decision.
+        """
         by_id: dict[str, HitlDecision] = {}
         for decision in decisions:
             if decision.tool_call_id not in interrupted_ids:
@@ -839,47 +876,40 @@ class DeepAgentRunner(AgentRunner):
                     thread_id=thread_id,
                 )
             )
+        return by_id
 
-        # Resolve tool names from the last AI message tool_calls (needed for
-        # edit); a subagent gate has no root AIMessage — the pairs themselves
-        # carry each action_request's tool name.
-        tool_name_by_id: dict[str, str] = {}
+    @staticmethod
+    def _tool_name_by_id(pairs: list[tuple[str, dict]], last_ai_message) -> dict[str, str]:
+        """Resolve tool names for ``edit`` decisions.
+
+        Names come from the last AI message's tool_calls (root-level gates); a
+        subagent gate has no root AIMessage — the pairs themselves carry each
+        action_request's tool name.
+        """
+        names: dict[str, str] = {}
         for tc in getattr(last_ai_message, "tool_calls", []) or []:
             tc_id = tc.get("id")
             if tc_id is not None:
-                tool_name_by_id[tc_id] = tc.get("name")
-        tool_name_by_id.update({tc_id: ar.get("name") for tc_id, ar in pairs if ar.get("name")})
+                names[tc_id] = tc.get("name")
+        names.update({tc_id: ar.get("name") for tc_id, ar in pairs if ar.get("name")})
+        return names
 
-        positional: list[dict[str, Any]] = []
-        leading_events: list[ClassifiedEvent] = []
-        for tc_id, _ar in pairs:
-            decision = by_id[tc_id]
-            payload: dict[str, Any]
-            match decision.action:
-                case "approve":
-                    payload = {"type": "approve"}
-                case "reject":
-                    payload = {"type": "reject", "message": decision.reason or ""}
-                case "edit":
-                    tool_name = tool_name_by_id.get(tc_id, tc_id)
-                    payload = {
-                        "type": "edit",
-                        "edited_action": {"name": tool_name, "args": decision.edits or {}},
-                    }
-                case _:
-                    raise AgentError(
-                        ErrorMessage.AGENT_HITL_RESUME_ERROR.format(error=f"unsupported action {decision.action!r}")
-                    )
-            positional.append(payload)
-            leading_events.append(
-                (
-                    TraceEventType.HITL_DECISION,
-                    decision.action,
-                    decision.reason,
-                    {"tool_call_id": tc_id, "edits": decision.edits},
-                )
-            )
-        return positional, leading_events
+    @staticmethod
+    def _decision_payload(decision: HitlDecision, tc_id: str, tool_name_by_id: dict[str, str]) -> dict[str, Any]:
+        """Build the langchain HITL middleware decision payload for one gate.
+
+        Raises:
+            AgentError: On an unsupported decision action.
+        """
+        match decision.action:
+            case "approve":
+                return {"type": "approve"}
+            case "reject":
+                return {"type": "reject", "message": decision.reason or ""}
+            case "edit":
+                tool_name = tool_name_by_id.get(tc_id, tc_id)
+                return {"type": "edit", "edited_action": {"name": tool_name, "args": decision.edits or {}}}
+        raise AgentError(ErrorMessage.AGENT_HITL_RESUME_ERROR.format(error=f"unsupported action {decision.action!r}"))
 
     @staticmethod
     def _pair_decisions_with_requests(
@@ -934,7 +964,6 @@ class DeepAgentRunner(AgentRunner):
         if not interrupts:
             logger.warning(LogMessage.HITL_NO_PENDING_INTERRUPT, thread_id)
             raise AgentError(ErrorMessage.AGENT_HITL_NO_PENDING_INTERRUPT.format(thread_id=thread_id))
-        interrupt = interrupts[0]
         values = getattr(state, "values", None) or {}
         messages = values.get("messages", []) or []
         last_ai = self._last_ai_message(messages)
@@ -943,35 +972,52 @@ class DeepAgentRunner(AgentRunner):
                 ErrorMessage.AGENT_HITL_RESUME_ERROR.format(error="no AIMessage with tool_calls found in state")
             )
 
-        hitl_request = getattr(interrupt, "value", None)
-        if isinstance(hitl_request, dict) and isinstance(hitl_request.get("action_requests"), list):
-            action_requests: list[dict] = hitl_request["action_requests"]
-        else:
-            # Fall back to deriving action requests from the last AI message
-            # tool_calls (each interrupted tool call maps 1:1 to an action
-            # request). Keeps the contract robust when the interrupt payload is
-            # not a plain dict (typed objects or test doubles without a dict
-            # ``value``).
-            action_requests = [
-                {"name": tc.get("name"), "args": tc.get("args", {})} for tc in getattr(last_ai, "tool_calls", []) or []
-            ]
-
-        try:
-            pairs = self._pair_action_requests(last_ai, action_requests)
-        except AgentError:
-            # A subagent's gate: the gated tool_calls live in the paused
-            # subgraph state, unreachable from the root snapshot (which ends
-            # at the parent's ``task`` call). The langchain middleware applies
-            # decisions positionally — pair them with the action_requests in
-            # order instead.
-            pairs = self._pair_decisions_with_requests(action_requests, decisions, thread_id)
-            last_ai = None
-        positional, leading_events = self._build_resume_decisions(pairs, decisions, last_ai, thread_id)
+        action_requests = self._interrupt_action_requests(interrupts[0], last_ai)
+        pairs, names_ai = self._resume_pairs(action_requests, last_ai, decisions, thread_id)
+        positional, leading_events = self._build_resume_decisions(pairs, decisions, names_ai, thread_id)
         resume_decided_ids = {tc_id for tc_id, _ in pairs}
         # ``Command``'s TypeVar is bound to Hashable and does not describe the
         # resume payload shape; the graph consumes it untyped (Any).
         graph_input: Any = Command(resume={"decisions": positional})
         return graph_input, leading_events, resume_decided_ids
+
+    @staticmethod
+    def _interrupt_action_requests(interrupt, last_ai) -> list[dict]:
+        """The pending interrupt's ``action_requests``.
+
+        Falls back to deriving them from the last AI message's tool_calls
+        (each interrupted tool call maps 1:1 to an action request) — keeps the
+        contract robust when the interrupt payload is not a plain dict (typed
+        objects or test doubles without a dict ``value``).
+        """
+        hitl_request = getattr(interrupt, "value", None)
+        if isinstance(hitl_request, dict) and isinstance(hitl_request.get("action_requests"), list):
+            return hitl_request["action_requests"]
+        return [{"name": tc.get("name"), "args": tc.get("args", {})} for tc in getattr(last_ai, "tool_calls", []) or []]
+
+    def _resume_pairs(
+        self,
+        action_requests: list[dict],
+        last_ai,
+        decisions: list[HitlDecision],
+        thread_id: str,
+    ) -> tuple[list[tuple[str, dict]], Any]:
+        """Pair the pending gates with the ids the resume validates against.
+
+        Root-level gates pair with the root state's last AIMessage (the gated
+        tool_calls are its own). A subagent's gate raises through the ``task``
+        tool: its gated tool_calls live in the paused subgraph state,
+        unreachable from the root snapshot, so the decisions pair with the
+        action_requests in order instead.
+
+        Returns:
+            Tuple ``(pairs, names_ai)`` — the pairs, and the AIMessage whose
+            tool_calls resolve tool names (``None`` for a subagent gate).
+        """
+        try:
+            return self._pair_action_requests(last_ai, action_requests), last_ai
+        except AgentError:
+            return self._pair_decisions_with_requests(action_requests, decisions, thread_id), None
 
     async def _build_resume_trace_fallback(
         self,
