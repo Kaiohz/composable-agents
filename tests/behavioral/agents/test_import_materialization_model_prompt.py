@@ -101,7 +101,7 @@ class TestModelMaterialization:
         created = await models_named(client, users["a"]["headers"], f"{agent}-model")
         assert len(created) == 1, f"a Model resource named '{agent}-model' must be materialized: {created}"
         assert created[0]["provider"] == "anthropic"
-        assert created[0]["provider_model"] == "anthropic:claude-3-7-sonnet"
+        assert created[0]["provider_model"] == "claude-3-7-sonnet"
 
         got = await get_agent(client, users["a"]["headers"], agent)
         assert got.status_code == 200
