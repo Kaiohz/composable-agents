@@ -6,15 +6,11 @@ call, plus the auto-reject outcomes written by the reject-finality guard
 """
 
 from datetime import datetime
-from typing import TYPE_CHECKING
 
 from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.infrastructure.database.models.base import Base
-
-if TYPE_CHECKING:
-    pass
 
 
 class HitlDecisionModel(Base):

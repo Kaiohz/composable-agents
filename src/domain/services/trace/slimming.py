@@ -37,31 +37,38 @@ def slim_trace_events(events: list[TraceEvent]) -> list[TraceEvent]:
     last_thinking: dict[tuple[str, str | None], int] = {}
     for event in events:
         if event.type is TraceEventType.THINKING:
-            key = (event.turn_id, event.source)
-            content = event.content or ""
-            if key in last_thinking:
-                prev_index = last_thinking[key]
-                merged = slimmed[prev_index]
-                joined = (merged.content or "") + content
-                if len(joined) > THINKING_CAP_CHARS:
-                    # Cap reached: keep the cap and ignore the overflow.
-                    continue
-                slimmed[prev_index] = merged.model_copy(update={"content": joined})
-                continue
-            slimmed.append(
-                event.model_copy(
-                    update={"content": content[:THINKING_CAP_CHARS]},
-                )
-                if len(content) > THINKING_CAP_CHARS
-                else event
-            )
-            last_thinking[key] = len(slimmed) - 1
+            _merge_thinking(slimmed, last_thinking, event)
             continue
         if event.type is TraceEventType.TOOL_RESULT:
             slimmed.append(_cap_result(event))
             continue
         slimmed.append(event)
     return slimmed
+
+
+def _merge_thinking(
+    slimmed: list[TraceEvent],
+    last_thinking: dict[tuple[str, str | None], int],
+    event: TraceEvent,
+) -> None:
+    """Append or extend the thinking block for the event's (turn, source)."""
+    key = (event.turn_id, event.source)
+    content = event.content or ""
+    if key in last_thinking:
+        merged = slimmed[last_thinking[key]]
+        joined = (merged.content or "") + content
+        if len(joined) > THINKING_CAP_CHARS:
+            # Cap reached: keep the cap and ignore the overflow.
+            return
+        slimmed[last_thinking[key]] = merged.model_copy(update={"content": joined})
+        return
+    capped = (
+        event
+        if len(content) <= THINKING_CAP_CHARS
+        else event.model_copy(update={"content": content[:THINKING_CAP_CHARS]})
+    )
+    slimmed.append(capped)
+    last_thinking[key] = len(slimmed) - 1
 
 
 def _cap_result(event: TraceEvent) -> TraceEvent:

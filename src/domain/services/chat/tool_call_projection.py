@@ -18,6 +18,19 @@ from src.domain.entities.trace_event import TraceEvent, TraceEventType
 _RESULT_SUMMARY_CHARS = 500
 
 
+def _is_interrupted(event: TraceEvent, trace_events: list[TraceEvent]) -> bool:
+    """True when a TOOL_CALL event has NO TOOL_RESULT counterpart in the same
+    trace — the call was interrupted by the park, not executed."""
+    tool_call_id = (event.metadata or {}).get("tool_call_id") or ""
+    if not tool_call_id:
+        return False
+    completed = any(
+        other.type is TraceEventType.TOOL_RESULT and (other.metadata or {}).get("tool_call_id") == tool_call_id
+        for other in trace_events
+    )
+    return not completed
+
+
 def derive_pending_gates(trace_events: list[TraceEvent]) -> list[PendingGate]:
     """The interrupted tool calls of a parked turn, in announcement order.
 
@@ -31,15 +44,7 @@ def derive_pending_gates(trace_events: list[TraceEvent]) -> list[PendingGate]:
     for event in trace_events:
         if event.type is not TraceEventType.TOOL_CALL:
             continue
-        tool_call_id = (event.metadata or {}).get("tool_call_id") or ""
-        if not tool_call_id:
-            # Announcement chunk without an id: nothing addressable to park.
-            continue
-        if any(
-            r.type is TraceEventType.TOOL_RESULT and (r.metadata or {}).get("tool_call_id") == tool_call_id
-            for r in trace_events
-        ):
-            # The call already completed in the same trace — not interrupted.
+        if not _is_interrupted(event, trace_events):
             continue
         try:
             args: dict | None = json.loads(event.content) if event.content else None
@@ -47,7 +52,7 @@ def derive_pending_gates(trace_events: list[TraceEvent]) -> list[PendingGate]:
             args = None
         interrupted.append(
             PendingGate(
-                id=tool_call_id,
+                id=(event.metadata or {}).get("tool_call_id") or "",
                 name=event.name or "unknown",
                 args=args,
                 turn_id=event.turn_id,
@@ -100,7 +105,12 @@ def derive_tool_results(trace_events: list[TraceEvent]) -> list[ToolResultRef]:
         if not tool_call_id:
             continue
         content = event.content or ""
-        failed = content.startswith('[{"type": "error"') or content.startswith('{"error')
+        failed = content.startswith(
+            (
+                '[{"type": "error"',
+                '{"error',
+            )
+        )
         results.append(
             ToolResultRef(
                 tool_call_id=tool_call_id,
