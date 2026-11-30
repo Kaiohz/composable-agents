@@ -728,3 +728,14 @@ def assistant_tool_calls(*calls: dict, text: str | None = None) -> dict:
 def assistant_text(text: str) -> dict:
     """A plain final assistant message."""
     return {"role": "assistant", "content": text}
+
+
+def assistant_thinking(reasoning_text: str, final_text: str | None = None) -> dict:
+    """An OpenAI assistant message carrying raw reasoning + final content.
+
+    The reasoning rides ``delta.reasoning_content`` in the scripted SSE stream
+    (the field ``ReasoningChatOpenAI`` surfaces as THINKING trace events) so a
+    run can stream MANY small reasoning fragments — the shape that used to
+    persist one trace event per chunk.
+    """
+    return {"role": "assistant", "content": final_text or "Done.", "reasoning_content": reasoning_text}

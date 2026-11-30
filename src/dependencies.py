@@ -68,6 +68,13 @@ from src.application.use_cases.prompt.manage_prompts import (
 from src.application.use_cases.run_agent_one_shot import RunAgentOneShotUseCase
 from src.application.use_cases.send_message import SendMessageUseCase
 from src.application.use_cases.stream_message import StreamMessageUseCase
+from src.application.use_cases.get_thread import GetThreadUseCase
+from src.application.use_cases.get_thread_history import GetThreadHistoryUseCase
+from src.application.use_cases.get_tool_call import GetToolCallUseCase
+from src.application.use_cases.list_pending_hitl import ListPendingHitlUseCase
+from src.application.use_cases.list_tool_calls import ListToolCallsUseCase
+from src.domain.ports.tool_call_repository import ToolCallRepository
+from src.infrastructure.postgres_tool_call.adapter import PostgresToolCallRepository
 from src.application.use_cases.trace_usage import GetTopUsageRunsUseCase, GetTraceUsageUseCase
 from src.application.use_cases.update_agent_config import UpdateAgentConfigUseCase
 from src.application.use_cases.user.get_current_user import GetCurrentUserUseCase
@@ -341,6 +348,7 @@ async def init_persistence() -> None:
     _root.pg_repository = PostgresAgentConfigRepository(engine=_root.async_engine)
     _root.thread_repository = PostgresThreadRepository(engine=_root.async_engine)
     _root.trace_event_repository = PostgresTraceEventRepository(engine=_root.async_engine)
+    _root.tool_call_repository = PostgresToolCallRepository(engine=_root.async_engine)
     _root.trace_summary_repository = PostgresTraceSummaryRepository(engine=_root.async_engine)
     _root.api_key_repository = PostgresApiKeyRepository(engine=_root.async_engine)
     _root.prompt_repository = PostgresPromptRepository(engine=_root.async_engine)
@@ -678,6 +686,28 @@ def get_trace_event_repository() -> TraceEventRepository:
     return _require_trace_event_repository()
 
 
+def get_tool_call_repository() -> ToolCallRepository:
+    """Provide a ToolCallRepository instance (singleton wired at startup)."""
+    if _root.tool_call_repository is None:
+        raise StorageError(ErrorMessage.STORAGE_REPO_NOT_INITIALIZED)
+    return _root.tool_call_repository
+
+
+def get_list_tool_calls_use_case() -> ListToolCallsUseCase:
+    """Provide a ListToolCallsUseCase instance."""
+    return ListToolCallsUseCase(get_tool_call_repository())
+
+
+def get_list_pending_hitl_use_case() -> ListPendingHitlUseCase:
+    """Provide a ListPendingHitlUseCase instance."""
+    return ListPendingHitlUseCase(get_tool_call_repository())
+
+
+def get_get_tool_call_use_case() -> GetToolCallUseCase:
+    """Provide a GetToolCallUseCase instance."""
+    return GetToolCallUseCase(get_tool_call_repository(), _require_trace_event_repository())
+
+
 def _require_agent_registry() -> AgentRegistry:
     """Return agent registry or raise StorageError if not initialized."""
     if _root.agent_registry is None:
@@ -707,6 +737,7 @@ def get_send_message_use_case() -> SendMessageUseCase:
         _require_trace_event_repository(),
         attachments=get_chat_attachments_service(),
         cleaner=get_temporary_document_cleaner(),
+        tool_calls=get_tool_call_repository(),
     )
 
 

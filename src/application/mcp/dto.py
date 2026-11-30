@@ -21,6 +21,7 @@ from src.domain.entities.message import Message
 from src.domain.entities.model_metadata import ModelMetadata
 from src.domain.entities.registered_mcp_server import RegisteredMcpServer
 from src.domain.entities.trace_event import TraceEvent
+from src.domain.entities.tool_call import ToolCall
 
 
 class McpAgentsList(BaseModel):
@@ -70,6 +71,19 @@ class McpThreadTurnResult(BaseModel):
 
     thread_id: str
     message: Message
+
+
+class McpToolCallsList(BaseModel):
+    """The tool-call rows of a thread (light: args + result summary)."""
+
+    tool_calls: list[ToolCall]
+
+
+class McpToolCallDetail(BaseModel):
+    """One tool call row; ``result`` carries the full payload when requested."""
+
+    tool_call: ToolCall
+    result: str | None = None
 
 
 class McpUpsertResult(BaseModel):

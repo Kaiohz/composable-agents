@@ -99,3 +99,17 @@ class TraceEventRepository(ABC):
             ordered by timestamp (oldest first).
         """
         ...
+
+    @abstractmethod
+    async def list_by_event_id(self, thread_id: str, event_id: str) -> list[TraceEvent]:
+        """Fetch ONE trace event by its id (scoped to the thread).
+
+        Args:
+            thread_id: Parent thread id (scopes the lookup + RLS).
+            event_id: The event's primary key.
+
+        Returns:
+            A single-element list, or an empty list when unknown.
+        """
+        ...
+

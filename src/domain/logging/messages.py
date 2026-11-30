@@ -205,6 +205,12 @@ class LogMessage(StrEnum):
     CHAT_INVOKE_COMPLETE = "[thread=%s][agent=%s] Invoke elapsed=%.2fs, status=%s, len=%d"
     CHAT_HITL_RECEIVED = "[thread=%s][agent=%s] HITL action=%s tool_call_id=%s"
     CHAT_HITL_COMPLETE = "[thread=%s][agent=%s] HITL elapsed=%.2fs, status=%s"
+    CHAT_TOOL_CALL_PROJECTION_FAILED = "Tool call lifecycle projection failed for thread %s (continuing)"
+    CHAT_TOOL_CALL_DECIDE_FAILED = "Tool call decision recording failed for thread %s (continuing)"
+    CHAT_TOOL_CALL_VALIDATION_FAILED = "Pending-gate contract validation failed for thread %s (continuing)"
+    AGENT_PENDING_GATES_STATE_UNREADABLE = "Pending gate names unreadable for thread %s (fallback to trace-derived)"
+    THREAD_TOOL_CALLS_LISTED = "[thread=%s] Tool calls listed"
+    THREAD_HITL_PENDING_LISTED = "[thread=%s] Pending HITL gates listed: %s"
     CHAT_STREAM_STARTED = "[thread=%s][agent=%s] Stream started"
     CHAT_STREAM_ERROR_UC = "[thread=%s][agent=%s] Stream error after %d chunks"
     CHAT_STREAM_COMPLETE_PERSISTED = (

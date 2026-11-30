@@ -102,3 +102,7 @@ known-first-party = ["src"]
 ignore_missing_imports = true
 namespace_packages = true
 explicit_package_bases = true
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
