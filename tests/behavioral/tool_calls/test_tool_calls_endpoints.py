@@ -143,3 +143,31 @@ class TestToolCallDetailEndpoint:
             headers=ctx.headers,
         )
         assert response.status_code == 404, response.text
+
+
+class TestToolCallLegacyResultFallback:
+    async def test_legacy_row_without_pointer_still_returns_result(self, completed_run):
+        """AC7 fallback — a row predating the projection (no result_event_id)
+        resolves its FULL result through the targeted turn scan."""
+        import os
+
+        import asyncpg
+
+        ctx = completed_run
+        listing = await ctx.client.get(f"/api/v1/threads/{ctx.thread_id}/tool-calls", headers=ctx.headers)
+        rows = [r for r in listing.json() if r.get("name") == "dangerous_action"]
+        call_id = rows[0]["tool_call_id"] if "tool_call_id" in rows[0] else rows[0]["id"]
+
+        conn = await asyncpg.connect(os.environ["DATABASE_URL"])
+        try:
+            await conn.execute("UPDATE tool_calls SET result_event_id = NULL WHERE id::text = $1", call_id)
+        finally:
+            await conn.close()
+
+        detail = await ctx.client.get(
+            f"/api/v1/threads/{ctx.thread_id}/tool-calls/{call_id}",
+            headers=ctx.headers,
+            params={"include_result": "true"},
+        )
+        assert detail.status_code == 200, detail.text
+        assert detail.json().get("result"), detail.json()

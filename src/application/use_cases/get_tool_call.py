@@ -39,16 +39,24 @@ class GetToolCallUseCase:
         """The full TOOL_RESULT content: by event id first, then a targeted
         turn scan (``metadata.tool_call_id``) for rows predating the
         projection."""
-        if call.result_event_id is not None:
-            events = await self._trace_repo.list_by_event_id(thread_id, call.result_event_id)
-            if events:
-                return events[-1].content
+        direct = await self._result_by_event_id(thread_id, call)
+        if direct is not None:
+            return direct
+        return await self._result_by_turn_scan(thread_id, call)
+
+    async def _result_by_event_id(self, thread_id: str, call: ToolCall) -> str | None:
+        """The result via the row's direct pointer (projected rows)."""
+        if call.result_event_id is None:
+            return None
+        events = await self._trace_repo.list_by_event_id(thread_id, call.result_event_id)
+        return events[-1].content if events else None
+
+    async def _result_by_turn_scan(self, thread_id: str, call: ToolCall) -> str | None:
+        """The result via a targeted turn scan (legacy rows, no pointer)."""
         events = await self._trace_repo.list_by_turn(thread_id, call.turn_id)
         matched = [
             e
             for e in events
             if e.type is TraceEventType.TOOL_RESULT and (e.metadata or {}).get("tool_call_id") == call.id
         ]
-        if not matched:
-            return None
-        return matched[-1].content
+        return matched[-1].content if matched else None
