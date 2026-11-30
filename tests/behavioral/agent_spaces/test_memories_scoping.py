@@ -310,9 +310,7 @@ class TestAgentFacingMemoriesClosure:
         seed_a = await store_put(client, users["a"]["headers"], f"/memories/{slug}/obsolete.md", "OBSOLETE")
         assert seed_a.status_code == 200, seed_a.text
         decoy_slug = f"agent-{uuid.uuid4().hex[:8]}"
-        decoy_seeded = await store_put(
-            client, users["a"]["headers"], f"/memories/{decoy_slug}/decoy.md", "DECOY KEEP"
-        )
+        decoy_seeded = await store_put(client, users["a"]["headers"], f"/memories/{decoy_slug}/decoy.md", "DECOY KEEP")
         assert decoy_seeded.status_code == 200, decoy_seeded.text
 
         await create_agent_ok(client, users["a"]["headers"], platform_tools_yaml(slug), slug)
@@ -380,9 +378,7 @@ class TestExternalSessionsDefaultToPersonalScope:
         landed = await store_get(client, users["a"]["headers"], f"/memories/{slug}/{name}")
         assert landed.status_code == 200, "the scoped shape lands exactly under its agent namespace"
 
-    async def test_builtin_assistant_memories_bind_to_its_agent_scope(
-        self, mcp_base_url, client, users, stub_llm
-    ):
+    async def test_builtin_assistant_memories_bind_to_its_agent_scope(self, mcp_base_url, client, users, stub_llm):
         """User × agent directive: the built-in assistant is a platform agent
         like any other — its memories tools bind to ITS canonical slug scope
         (``/memories/composable-ai-assistant/``), never the personal

@@ -220,7 +220,7 @@ class HttpMcpRegistryClient(McpRegistryClient):
             return config
         public_origin, internal_base = pair
         if config.url.startswith(public_origin):
-            rewritten = internal_base.rstrip("/") + config.url[len(public_origin):]
+            rewritten = internal_base.rstrip("/") + config.url[len(public_origin) :]
             return config.model_copy(update={"url": rewritten})
         return config
 

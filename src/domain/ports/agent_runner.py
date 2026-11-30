@@ -96,6 +96,24 @@ class AgentRunner(ABC):
         ...
 
     # ------------------------------------------------------------------ #
+    # Pending gate introspection (feat-hitl-tool-calls)
+    # ------------------------------------------------------------------ #
+
+    @abstractmethod
+    async def pending_gate_names(self, thread_id: str) -> list[str] | None:
+        """The gate names the HITL middleware expects decisions for.
+
+        The authoritative source: the parked interrupt's ``action_requests``
+        (root gates AND the subagent gates propagated through the ``task``
+        tool). ``None`` signals an unreadable checkpoint state.
+
+        Returns:
+            The ordered gate names, an empty list when nothing is parked, or
+            ``None`` when the state is unreadable.
+        """
+        ...
+
+    # ------------------------------------------------------------------ #
     # Deprecated single-decision HITL helpers (kept as concrete passthroughs
     # for backward compatibility). New code should call ``resume_hitl`` with
     # a list of :class:`HitlDecision`. These wrappers build a one-element

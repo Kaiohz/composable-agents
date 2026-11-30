@@ -910,8 +910,8 @@ class DeepAgentRunner(AgentRunner):
         for tc in getattr(last_ai_message, "tool_calls", []) or []:
             tc_id = tc.get("id")
             if tc_id is not None:
-                names[tc_id] = tc.get("name")
-        names.update({tc_id: ar.get("name") for tc_id, ar in pairs if ar.get("name")})
+                names[tc_id] = tc.get("name") or ""
+        names.update({tc_id: ar.get("name") or "" for tc_id, ar in pairs if ar.get("name")})
         return names
 
     @staticmethod
@@ -1019,6 +1019,30 @@ class DeepAgentRunner(AgentRunner):
         if isinstance(hitl_request, dict) and isinstance(hitl_request.get("action_requests"), list):
             return hitl_request["action_requests"]
         return [{"name": tc.get("name"), "args": tc.get("args", {})} for tc in getattr(last_ai, "tool_calls", []) or []]
+
+    async def pending_gate_names(self, thread_id: str) -> list[str] | None:
+        """The gate names the HITL middleware expects decisions for.
+
+        Reads ONLY the checkpoint interrupt state (action_requests of the
+        first interrupt): root gates and subagent gates propagated through
+        ``task`` both appear there — the middleware's positional resume
+        contract consumes exactly these requests.
+        """
+        try:
+            state = await self._aget_state(self._build_config(thread_id))
+        except Exception:
+            logger.warning(LogMessage.AGENT_PENDING_GATES_STATE_UNREADABLE, thread_id)
+            return None
+        interrupts = getattr(state, "interrupts", None) or ()
+        if not interrupts:
+            return []
+        values = getattr(state, "values", None) or {}
+        messages = values.get("messages", []) or []
+        last_ai = self._last_ai_message(messages)
+        if last_ai is None:
+            return None
+        action_requests = self._interrupt_action_requests(interrupts[0], last_ai)
+        return [str(request.get("name") or "") for request in action_requests]
 
     def _resume_pairs(
         self,

@@ -1310,6 +1310,86 @@ curl -X POST http://localhost:8000/api/v1/chat/a1b2c3d4-e5f6-7890-abcd-ef1234567
   }'
 ```
 
+### 12c. HITL -- List Pending Gates (tool_calls table)
+
+The runtime gates are first-class database rows (`tool_calls`): one row per
+interrupted call with its EXACT `tool_call_id`, args and subagent tag
+(subagent gates propagated through the `task` tool included — they were
+invisible from the root graph snapshot before).
+
+```bash
+curl http://localhost:8000/api/v1/threads/a1b2c3d4-e5f6-7890-abcd-ef1234567890/hitl/pending \
+  -H "X-API-Key: <API_KEY>"
+```
+
+Response (`200`):
+
+```json
+[
+  {
+    "id": "call_abc123",
+    "thread_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "turn_id": "7e1b...",
+    "name": "delete_campaign",
+    "args": {"campaignId": "6b0d..."},
+    "status": "pending",
+    "source": null,
+    "result_summary": null,
+    "result_event_id": null,
+    "error": null,
+    "created_at": "2026-11-30T15:56:00Z",
+    "decided_at": null
+  }
+]
+```
+
+Resume contract: **one decision per pending gate is required** — a partial
+coverage returns `422` with the explicit pending/provided/missing id lists;
+deciding an already-decided gate again returns `409` (concurrent resume
+guard). A complete resume moves the rows out of `pending` and records the
+decision in the `hitl_decisions` audit table.
+
+### 12d. List Tool Calls of a Thread
+
+```bash
+# All rows (status/turn_id filters optional), newest first
+curl "http://localhost:8000/api/v1/threads/a1b2c3d4-e5f6-7890-abcd-ef1234567890/tool-calls?status=completed&limit=50" \
+  -H "X-API-Key: <API_KEY>"
+```
+
+Rows carry a light `result_summary` (<= 500 chars). The FULL result payload
+lives in the trace and is fetched lazily:
+
+```bash
+curl "http://localhost:8000/api/v1/threads/a1b2c3d4-e5f6-7890-abcd-ef1234567890/tool-calls/call_abc123?include_result=true" \
+  -H "X-API-Key: <API_KEY>"
+```
+
+```json
+{
+  "id": "call_abc123",
+  "name": "delete_campaign",
+  "status": "completed",
+  "result_summary": "{'success': true} …",
+  "result_event_id": "9f1c…",
+  "result": "…FULL TOOL RESULT PAYLOAD…"
+}
+```
+
+The same lifecycle is exposed to MCP clients via
+`composable_threads_get_pending_hitl`, `composable_threads_list_tool_calls`
+and `composable_threads_get_tool_call`. Deleting a thread cascades its rows
+(no orphan gates). Threads parked before the `tool_calls` deployment are
+backfilled at startup.
+
+### 12e. Trace Slimming (storage)
+
+Thinking fragments stream one per delta but persist as ONE event per thinking
+block (32 KB cap); tool result payloads are capped at 64 KB (flagged
+`metadata.trace_truncated`); the thread projection loads message events only.
+`GET /threads/{id}` stays in KBs even for months-long threads with heavy
+reasoning (the former full-trace serialization could reach 153 MB).
+
 ### 13. Delete a Thread
 
 ```bash

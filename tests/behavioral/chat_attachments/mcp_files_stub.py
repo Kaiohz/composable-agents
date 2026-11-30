@@ -129,9 +129,7 @@ class McpFilesStubServer:
             }
 
         @mcp.tool()
-        async def temporary_delete_file(
-            object_path: str, ctx: Context
-        ) -> dict[str, Any]:
+        async def temporary_delete_file(object_path: str, ctx: Context) -> dict[str, Any]:
             with self._lock:
                 if self.fail_deletes:
                     raise ValueError("stub MCP files server: delete failure")

@@ -35,6 +35,8 @@ from src.application.mcp.dto import (
     McpStoreFile,
     McpThreadsList,
     McpThreadTurnResult,
+    McpToolCallDetail,
+    McpToolCallsList,
     McpTraceEventsList,
     McpUpsertResult,
 )
@@ -66,10 +68,12 @@ from src.application.use_cases.trace_usage import MAX_TOP_LIMIT
 from src.domain.entities.agent_config import AgentConfig
 from src.domain.entities.model_metadata import ModelMetadata
 from src.domain.entities.registered_mcp_server import McpServerWrite, RegisteredMcpServer
+from src.domain.entities.tool_call import ToolCallStatus
 from src.domain.entities.user.user_profile import UserProfile
 from src.domain.errors.agent import AgentNotFoundError
 from src.domain.errors.config import ConfigError
 from src.domain.errors.messages import ErrorMessage
+from src.domain.errors.thread import ThreadNotFoundError
 from src.domain.logging.messages import LogMessage
 from src.domain.ports.mcp_registry import McpRegistryClient
 
@@ -705,6 +709,52 @@ def _register_threads_family(mcp, safe_mcp_call) -> None:
         await _deps().get_delete_thread_use_case().execute(thread_id)
         return McpDeleteResult(deleted=thread_id)
 
+    @mcp.tool(name="composable_threads_get_pending_hitl", annotations=READONLY())
+    @safe_mcp_call
+    async def composable_threads_get_pending_hitl(thread_id: str) -> McpToolCallsList:
+        """The gates awaiting an owner decision on an owned thread.
+
+        DB-backed (the ``tool_calls`` rows parked at the gate): subagent gates
+        INCLUDED, with their exact ``tool_call_id`` values — no more deriving
+        them from the trace/history projection.
+        """
+        gates = await _deps().get_list_pending_hitl_use_case().execute(thread_id)
+        return McpToolCallsList(tool_calls=gates)
+
+    @mcp.tool(name="composable_threads_list_tool_calls", annotations=READONLY())
+    @safe_mcp_call
+    async def composable_threads_list_tool_calls(
+        thread_id: str,
+        status: Annotated[
+            str, "optional lifecycle filter: pending|approved|rejected|edited|completed|auto_rejected|failed"
+        ] = None,  # type: ignore[assignment]
+        turn_id: Annotated[str, "optional turn filter"] = None,  # type: ignore[assignment]
+    ) -> McpToolCallsList:
+        """The runtime tool-call rows of an owned thread, newest first
+        (lightweight: args + result summary, the full payload stays in the
+        trace)."""
+        parsed = ToolCallStatus(status) if status else None
+        calls = await _deps().get_list_tool_calls_use_case().execute(thread_id, status=parsed, turn_id=turn_id)
+        return McpToolCallsList(tool_calls=calls)
+
+    @mcp.tool(name="composable_threads_get_tool_call", annotations=READONLY())
+    @safe_mcp_call
+    async def composable_threads_get_tool_call(
+        thread_id: str,
+        tool_call_id: str,
+        include_result: bool = False,
+    ) -> McpToolCallDetail:
+        """One tool call row of an owned thread; ``include_result=true`` adds
+        the FULL result payload from the trace."""
+        payload = (
+            await _deps().get_get_tool_call_use_case().execute(thread_id, tool_call_id, include_result=include_result)
+        )
+        if payload is None:
+            raise ThreadNotFoundError(f"Tool call {tool_call_id} not found on thread {thread_id}.")
+        from src.domain.entities.tool_call import ToolCall as _ToolCall
+
+        return McpToolCallDetail(tool_call=_ToolCall.model_validate(payload), result=payload.get("result"))
+
     @mcp.tool(name="composable_threads_hitl_resume")
     @safe_mcp_call
     async def composable_threads_hitl_resume(
@@ -718,16 +768,16 @@ def _register_threads_family(mcp, safe_mcp_call) -> None:
         interrupted tool calls — the UI resume flow exposed to authenticated
         MCP clients.
 
-        Ownership is enforced by the per-user thread repository: another user's
-        thread is not found. The pending tool_call_id values (and the args
-        awaiting the decision) are read from composable_threads_trace or
-        composable_threads_history. The agent resumes the turn and the final AI
-        Message of that turn is returned.
+        The pending tool_call_id values (and the args awaiting the decision)
+        come from composable_threads_get_pending_hitl — one decision per
+        pending gate is required (a partial coverage is a 422 listing the
+        missing ids). The agent resumes the turn and the final AI Message of
+        that turn is returned; decisions are recorded source='mcp'.
         """
         from src.domain.entities.hitl_decision import HitlDecision
 
         parsed = [HitlDecision.model_validate(decision) for decision in decisions]
-        message = await _deps().get_send_message_use_case().execute(thread_id, decisions=parsed)
+        message = await _deps().get_send_message_use_case().execute(thread_id, decisions=parsed, source="mcp")
         return McpThreadTurnResult(thread_id=thread_id, message=message)
 
     @mcp.tool(name="composable_threads_send_message")

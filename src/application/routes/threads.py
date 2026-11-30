@@ -9,16 +9,25 @@ from src.application.use_cases.create_thread import CreateThreadUseCase
 from src.application.use_cases.delete_thread import DeleteThreadUseCase
 from src.application.use_cases.get_thread import GetThreadUseCase
 from src.application.use_cases.get_thread_history import GetThreadHistoryUseCase
+from src.application.use_cases.get_tool_call import GetToolCallUseCase
+from src.application.use_cases.list_pending_hitl import ListPendingHitlUseCase
 from src.application.use_cases.list_threads import ListThreadsUseCase
+from src.application.use_cases.list_tool_calls import ListToolCallsUseCase
 from src.dependencies import (
     get_create_thread_use_case,
     get_delete_thread_use_case,
     get_get_thread_history_use_case,
     get_get_thread_use_case,
+    get_get_tool_call_use_case,
+    get_list_pending_hitl_use_case,
     get_list_threads_use_case,
+    get_list_tool_calls_use_case,
 )
 from src.domain.entities.message import Message
 from src.domain.entities.thread import Thread
+from src.domain.entities.tool_call import ToolCall, ToolCallStatus
+from src.domain.errors.messages import ErrorMessage
+from src.domain.errors.thread import ThreadNotFoundError
 from src.domain.logging.messages import LogMessage
 
 logger = logging.getLogger(__name__)
@@ -72,6 +81,73 @@ async def list_messages(
     thread = await use_case.execute(thread_id)
     logger.info(LogMessage.THREAD_MESSAGES_LISTED, thread_id, len(thread.messages))
     return thread.messages
+
+
+@router.get("/{thread_id}/tool-calls")
+async def list_tool_calls(
+    thread_id: str,
+    use_case: Annotated[ListToolCallsUseCase, Depends(get_list_tool_calls_use_case)],
+    status: str | None = None,
+    turn_id: str | None = None,
+    limit: int = 200,
+    offset: int = 0,
+) -> list[ToolCall]:
+    """The runtime tool-call rows of a thread (light: args + result summary).
+
+    Args:
+        thread_id: Conversation thread identifier.
+        status: Optional lifecycle filter (pending/completed/…).
+        turn_id: Optional turn filter.
+        limit/offset: Pagination (default 200 rows, 500 max).
+        use_case: ListToolCallsUseCase wired at startup.
+
+    Returns:
+        The tool call rows, newest first.
+    """
+    parsed_status = ToolCallStatus(status) if status else None
+    await get_get_thread_use_case().execute(thread_id)  # 404 for unknown/foreign threads
+    logger.info(LogMessage.THREAD_TOOL_CALLS_LISTED, thread_id)
+    return await use_case.execute(thread_id, status=parsed_status, turn_id=turn_id, limit=limit, offset=offset)
+
+
+@router.get("/{thread_id}/hitl/pending")
+async def list_pending_hitl(
+    thread_id: str,
+    use_case: Annotated[ListPendingHitlUseCase, Depends(get_list_pending_hitl_use_case)],
+) -> list[ToolCall]:
+    """The gates awaiting an owner decision, with their exact tool_call ids.
+
+    The DB-backed replacement for the "deriving gates from the thread
+    projection" pattern: subagent gates INCLUDED (their ids stream through
+    the trace, the root checkpoint never exposed them).
+    """
+    await get_get_thread_use_case().execute(thread_id)  # 404 for unknown/foreign threads
+    gates = await use_case.execute(thread_id)
+    logger.info(LogMessage.THREAD_HITL_PENDING_LISTED, thread_id, len(gates))
+    return gates
+
+
+@router.get("/{thread_id}/tool-calls/{tool_call_id}")
+async def get_tool_call(
+    thread_id: str,
+    use_case: Annotated[GetToolCallUseCase, Depends(get_get_tool_call_use_case)],
+    tool_call_id: str,
+    include_result: bool = False,
+) -> dict:
+    """One tool call row; ``include_result=true`` joins the FULL result.
+
+    Args:
+        thread_id: Conversation thread identifier.
+        tool_call_id: The langgraph tool call id (row primary key).
+        include_result: When true, the ``result`` key carries the full
+            TOOL_RESULT payload (fetched from the trace by its event id).
+        use_case: GetToolCallUseCase wired at startup.
+    """
+    await get_get_thread_use_case().execute(thread_id)  # 404 for unknown/foreign threads
+    payload = await use_case.execute(thread_id, tool_call_id, include_result=include_result)
+    if payload is None:
+        raise ThreadNotFoundError(ErrorMessage.THREAD_TOOL_CALL_NOT_FOUND.format(tool_call_id=tool_call_id))
+    return payload
 
 
 @router.get("/{thread_id}/history")

@@ -123,9 +123,7 @@ class McpStreamableFilesClient(FilesMcpClient):
                 ErrorMessage.ATTACHMENT_MCP_UPLOAD_FAILED.format(filename=file_name, error=exc)
             ) from exc
 
-    async def temporary_delete(
-        self, server: McpServerConfig, *, object_path: str, agent_name: str
-    ) -> None:
+    async def temporary_delete(self, server: McpServerConfig, *, object_path: str, agent_name: str) -> None:
         """Delete a temporary object (see port contract, REQ-034/035)."""
         await self._call_tool(
             server,
@@ -293,9 +291,7 @@ class McpFilesTemporaryCleaner(TemporaryDocumentCleaner):
         """
         for attempt in (1, 2):
             try:
-                await self._files_client.temporary_delete(
-                    server, object_path=ref.object_path, agent_name=agent_name
-                )
+                await self._files_client.temporary_delete(server, object_path=ref.object_path, agent_name=agent_name)
                 return True
             except Exception:  # noqa: BLE001 — cleanup NEVER masks the turn (REQ-046)
                 logger.exception(

@@ -107,9 +107,7 @@ class TestTemporaryDocumentUpload:
         # User × agent directive: the injected agent scope header IS the
         # thread agent's canonical slug (``att-scope-test`` is already
         # slug-valid → passes through unchanged).
-        assert call["request_headers"].get("x-composable-agent") == "att-scope-test", (
-            call["request_headers"]
-        )
+        assert call["request_headers"].get("x-composable-agent") == "att-scope-test", call["request_headers"]
         # decoded bytes match what the client sent (strict base64 handling)
         assert call["decoded_bytes"].startswith(b"%PDF")
 

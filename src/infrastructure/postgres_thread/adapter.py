@@ -23,7 +23,6 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
-from sqlalchemy.orm import selectinload
 
 from src.domain.entities.thread import Thread, ThreadSource
 from src.domain.entities.trace_event import TraceEvent, TraceEventType
@@ -32,25 +31,18 @@ from src.domain.errors.storage import StorageError
 from src.domain.errors.thread import ThreadNotFoundError
 from src.domain.ports.thread_repository import ThreadRepository
 from src.infrastructure.database.models.thread import ThreadModel
+from src.infrastructure.database.models.trace_event import TraceEventModel
 from src.infrastructure.database.rls_context import current_user_id
 
 logger = logging.getLogger(__name__)
 
 
-def _model_to_thread(thread_model: ThreadModel) -> Thread:
-    """Reconstruct a domain Thread from ORM ThreadModel with its TraceEventModels.
+def _model_to_thread(thread_model: ThreadModel, trace_event_models: list | None = None) -> Thread:
+    """Reconstruct a domain Thread from its ORM model plus its event models.
 
-    Trace events are sorted by timestamp (oldest first). The database
-    relationship already has ``order_by``, but sorting here is a defensive
-    measure.
-
-    Args:
-        thread_model: The ORM thread model with loaded trace_events relationship.
-
-    Returns:
-        A domain Thread entity with all trace events.
-    """
-    events_sorted = sorted(thread_model.trace_events, key=lambda m: m.timestamp)
+    The caller passes ONLY the events the projection consumes (message
+    events). Sorting is defensive (timestamp, then sequence)."""
+    events_sorted = sorted(trace_event_models or [], key=lambda m: (m.timestamp, getattr(m, "sequence", 0) or 0))
     trace_events = [
         TraceEvent(
             id=m.id,
@@ -148,7 +140,12 @@ class PostgresThreadRepository(ThreadRepository):
                 raise StorageError(ErrorMessage.THREAD_FAILED_CREATE.format(error=e)) from e
 
     async def get(self, thread_id: str) -> Thread:
-        """Retrieve a thread by its ID.
+        """Retrieve a thread by its ID with its MESSAGE events only.
+
+        The full trace (thinking chunks, tool calls/results) is NOT loaded —
+        one prospection thread serialized 153 MB through this projection.
+        Message events power the ``messages`` computed field; detailed reads
+        go through ``/history``, ``/traces`` or the tool-calls endpoints.
 
         When ``current_user_id`` is set, a ``WHERE user_id == <ctx>`` filter
         is applied so a thread owned by another user appears as not found.
@@ -157,7 +154,7 @@ class PostgresThreadRepository(ThreadRepository):
             thread_id: The unique thread identifier.
 
         Returns:
-            The domain Thread with all trace events.
+            The domain Thread with its message trace events.
 
         Raises:
             ThreadNotFoundError: If no thread exists with this ID (or it is
@@ -168,50 +165,66 @@ class PostgresThreadRepository(ThreadRepository):
             try:
                 uid = self._current_user_id()
                 if uid is None:
-                    model = await session.get(ThreadModel, thread_id, options=[selectinload(ThreadModel.trace_events)])
+                    model = await session.get(ThreadModel, thread_id)
                 else:
-                    stmt = (
-                        select(ThreadModel)
-                        .options(selectinload(ThreadModel.trace_events))
-                        .where(ThreadModel.id == thread_id, ThreadModel.user_id == uid)
-                    )
+                    stmt = select(ThreadModel).where(ThreadModel.id == thread_id, ThreadModel.user_id == uid)
                     model = (await session.execute(stmt)).scalar_one_or_none()
                 if model is None:
                     raise ThreadNotFoundError(ErrorMessage.THREAD_NOT_FOUND.format(thread_id=thread_id))
-                return _model_to_thread(model)
+                return _model_to_thread(model, await self._load_message_events(session, thread_id))
             except ThreadNotFoundError:
                 raise
             except SQLAlchemyError as e:
                 raise StorageError(ErrorMessage.THREAD_FAILED_GET.format(thread_id=thread_id, error=e)) from e
 
+    @staticmethod
+    async def _load_message_events(session: AsyncSession, thread_id: str) -> list:
+        """The HUMAN/AI message events of a thread — the ONLY events the
+        message projection consumes (full traces stay in trace_events)."""
+        stmt = (
+            select(TraceEventModel)
+            .filter(
+                TraceEventModel.thread_id == thread_id,
+                TraceEventModel.type.in_([TraceEventType.HUMAN_MESSAGE.value, TraceEventType.AI_MESSAGE.value]),
+            )
+            .order_by(TraceEventModel.timestamp, TraceEventModel.sequence)
+        )
+        result = await session.execute(stmt)
+        return list(result.scalars().all())
+
     async def list_all(self) -> list[Thread]:
-        """List all conversation threads visible to the current user.
-
-        When ``current_user_id`` is set, only threads with
-        ``user_id == <ctx>`` are returned. When the contextvar is ``None`` no
-        filter is applied (existing behaviour).
-
-        Returns:
-            A list of all visible Thread entities.
-
-        Raises:
-            StorageError: If the database operation fails.
-        """
+        """List all conversation threads visible to the current user, message
+        events included (targeted query — never the full traces)."""
         async with AsyncSession(self._engine, expire_on_commit=False) as session:
             try:
                 uid = self._current_user_id()
-                stmt = (
-                    select(ThreadModel)
-                    .options(selectinload(ThreadModel.trace_events))
-                    .order_by(ThreadModel.created_at.desc())
-                )
+                stmt = select(ThreadModel).order_by(ThreadModel.created_at.desc())
                 if uid is not None:
                     stmt = stmt.where(ThreadModel.user_id == uid)
-                result = await session.execute(stmt)
-                models = result.scalars().all()
-                return [_model_to_thread(model) for model in models]
+                models = (await session.execute(stmt)).scalars().all()
+                message_events = await self._load_message_events_multi(session, [r.id for r in models])
+                return [_model_to_thread(model, message_events.get(model.id, [])) for model in models]
             except SQLAlchemyError as e:
                 raise StorageError(ErrorMessage.THREAD_FAILED_LIST.format(error=e)) from e
+
+    @staticmethod
+    async def _load_message_events_multi(session: AsyncSession, thread_ids: list[str]) -> dict[str, list]:
+        """Message events for MANY threads in ONE targeted query (RLS-aware)."""
+        if not thread_ids:
+            return {}
+        stmt = (
+            select(TraceEventModel)
+            .filter(
+                TraceEventModel.thread_id.in_(thread_ids),
+                TraceEventModel.type.in_([TraceEventType.HUMAN_MESSAGE.value, TraceEventType.AI_MESSAGE.value]),
+            )
+            .order_by(TraceEventModel.timestamp, TraceEventModel.sequence)
+        )
+        result = await session.execute(stmt)
+        grouped: dict[str, list] = {}
+        for row in result.scalars().all():
+            grouped.setdefault(row.thread_id, []).append(row)
+        return grouped
 
     async def delete(self, thread_id: str) -> None:
         """Delete a thread and all its trace events.

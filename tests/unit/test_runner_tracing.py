@@ -130,9 +130,7 @@ class TestClassifyThinking:
         chunk = MagicMock()
         chunk.content = ""
 
-        event, is_thinking = DeepAgentRunner._classify_thinking(
-            {"reasoning": "je compare les deux options"}, chunk
-        )
+        event, is_thinking = DeepAgentRunner._classify_thinking({"reasoning": "je compare les deux options"}, chunk)
 
         assert is_thinking is True
         assert event[0] == TraceEventType.THINKING
@@ -142,9 +140,7 @@ class TestClassifyThinking:
         chunk = MagicMock()
         chunk.content = ""
 
-        event, is_thinking = DeepAgentRunner._classify_thinking(
-            {"reasoning_content": "deepseek thinks"}, chunk
-        )
+        event, is_thinking = DeepAgentRunner._classify_thinking({"reasoning_content": "deepseek thinks"}, chunk)
 
         assert is_thinking is True
         assert event[2] == "deepseek thinks"
@@ -164,9 +160,7 @@ class TestClassifyThinking:
         chunk = MagicMock()
         chunk.content = "thinking block"
 
-        event, is_thinking = DeepAgentRunner._classify_thinking(
-            {"type": "thinking"}, chunk
-        )
+        event, is_thinking = DeepAgentRunner._classify_thinking({"type": "thinking"}, chunk)
 
         assert is_thinking is True
         assert event[2] == "thinking block"

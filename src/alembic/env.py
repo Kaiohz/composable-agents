@@ -14,9 +14,11 @@ from src.infrastructure.database.models.api_key import ApiKeyModel  # noqa: F401
 from src.infrastructure.database.models.base import Base
 from src.infrastructure.database.models.builtin_agent_override import BuiltinAgentOverrideModel  # noqa: F401
 from src.infrastructure.database.models.cron import CronModel, CronRunModel  # noqa: F401
+from src.infrastructure.database.models.hitl_decision import HitlDecisionModel  # noqa: F401
 from src.infrastructure.database.models.model_config import ModelConfigModel  # noqa: F401
 from src.infrastructure.database.models.prompt import PromptModel, PromptVersionModel  # noqa: F401
 from src.infrastructure.database.models.thread import ThreadModel  # noqa: F401
+from src.infrastructure.database.models.tool_call import ToolCallModel  # noqa: F401
 from src.infrastructure.database.models.trace_event import TraceEventModel  # noqa: F401
 from src.infrastructure.database.models.user_llm_setting import UserLlmSettingModel  # noqa: F401
 from src.infrastructure.logging import configure_logging

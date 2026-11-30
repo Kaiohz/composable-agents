@@ -33,6 +33,7 @@ from src.application.routes.traces import router as traces_router
 from src.application.routes.user_llm_settings import router as user_llm_settings_router
 from src.application.routes.users import router as users_router
 from src.application.routes.websocket import router as websocket_router
+from src.application.use_cases.backfill_tool_calls import backfill_tool_calls_after_upgrade
 from src.config import (
     Settings,  # type: ignore[call-arg]  # noqa: F401  # env-resolved required fields (pydantic-settings)
 )
@@ -61,7 +62,12 @@ from src.domain.errors.attachment import (
 from src.domain.errors.base import DomainError
 from src.domain.errors.config import ConfigError, ConfigNotFoundError, ConfigValidationError
 from src.domain.errors.cron import CronNotFoundError, CronRunConflictError, CronValidationError
-from src.domain.errors.hitl import InvalidHitlActionError
+from src.domain.errors.hitl import (
+    HitlCoverageError,
+    HitlGateNotPendingError,
+    InvalidHitlActionError,
+    PendingGatesNotFoundError,
+)
 from src.domain.errors.llm import LlmNotConfiguredError
 from src.domain.errors.mcp import McpError
 from src.domain.errors.model import ModelInUseError, ModelNotFoundError
@@ -172,6 +178,10 @@ async def lifespan(_app: FastAPI):
         except Exception:
             _scheduler_task = None
             logger.exception(LogMessage.APP_SCHEDULER_START_FAILED)
+        try:
+            await backfill_tool_calls_after_upgrade()
+        except Exception:
+            logger.exception(LogMessage.APP_TOOL_CALLS_BACKFILL_FAILED)
         logger.info(LogMessage.APP_STARTUP_COMPLETE)
         yield
         logger.info(LogMessage.APP_SHUTDOWN_INITIATED)
@@ -434,6 +444,24 @@ def invalid_hitl_action_handler(_request: Request, exc: InvalidHitlActionError) 
     return _error_response(exc)
 
 
+def hitl_gate_not_pending_handler(_request: Request, exc: HitlGateNotPendingError) -> JSONResponse:
+    """Map a decision on a non-pending gate (concurrent resume, replay) to 409."""
+    logger.warning(LogMessage.LOG_INVALID_HITL_ACTION, exc.detail)
+    return _error_response(exc)
+
+
+def pending_gates_not_found_handler(_request: Request, exc: PendingGatesNotFoundError) -> JSONResponse:
+    """Map a resume when the thread has no pending gate at all to 409."""
+    logger.warning(LogMessage.LOG_INVALID_HITL_ACTION, exc.detail)
+    return _error_response(exc)
+
+
+def hitl_coverage_handler(_request: Request, exc: HitlCoverageError) -> JSONResponse:
+    """Map a partial decision coverage to 422 with the explicit id lists."""
+    logger.warning(LogMessage.LOG_INVALID_HITL_ACTION, exc.detail)
+    return _error_response(exc)
+
+
 def attachment_validation_handler(_request: Request, exc: AttachmentValidationError) -> JSONResponse:
     """Map attachment contract violations (REQ-006..008) to their 422 detail."""
     logger.warning(LogMessage.LOG_ATTACHMENT_VALIDATION, exc.detail)
@@ -506,6 +534,9 @@ _add_domain_error_handler(AgentNotFoundError, agent_not_found_handler)
 _add_domain_error_handler(AgentConfigAlreadyExistsError, agent_config_already_exists_handler)
 _add_domain_error_handler(AgentError, agent_error_handler)
 _add_domain_error_handler(InvalidHitlActionError, invalid_hitl_action_handler)
+_add_domain_error_handler(HitlGateNotPendingError, hitl_gate_not_pending_handler)
+_add_domain_error_handler(PendingGatesNotFoundError, pending_gates_not_found_handler)
+_add_domain_error_handler(HitlCoverageError, hitl_coverage_handler)
 _add_domain_error_handler(AttachmentValidationError, attachment_validation_handler)
 _add_domain_error_handler(DocumentsNotAllowedError, documents_not_allowed_handler)
 _add_domain_error_handler(FilesMcpTemporaryError, files_mcp_temporary_handler)

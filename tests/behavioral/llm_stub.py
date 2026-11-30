@@ -255,6 +255,16 @@ class StubLlmApp:
             }
         )
 
+        reasoning = message.get("reasoning_content") or ""
+        if reasoning:
+            # Progressive reasoning: many small deltas (the shape a real
+            # reasoning model streams — used by the trace-slimming suite).
+            fragment_size = 30
+            for start in range(0, len(reasoning), fragment_size):
+                fragment = reasoning[start : start + fragment_size]
+                chunk = self._chunk(model, created, {"reasoning_content": fragment}, None)
+                await send({"type": "http.response.body", "body": chunk.encode(), "more_body": True})
+
         content = message.get("content") or ""
         if content:
             # Progressive content: the first fragment rides the role chunk,

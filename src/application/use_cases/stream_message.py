@@ -34,6 +34,7 @@ from src.domain.logging.messages import LogMessage
 from src.domain.ports.agent_registry import AgentRegistry
 from src.domain.ports.temporary_document_cleaner import TemporaryDocumentCleaner
 from src.domain.ports.thread_repository import ThreadRepository
+from src.domain.ports.tool_call_repository import ToolCallRepository
 from src.domain.ports.trace_event_repository import TraceEventRepository
 
 if TYPE_CHECKING:
@@ -57,12 +58,14 @@ class StreamMessageUseCase:
         trace_repo: TraceEventRepository,
         attachments: "ChatAttachmentsService | None" = None,
         cleaner: TemporaryDocumentCleaner | None = None,
+        tool_calls: ToolCallRepository | None = None,
     ) -> None:
         self._registry = registry
         self._threads = threads
         self._trace_repo = trace_repo
         self._attachments = attachments
         self._cleaner = cleaner
+        self._tool_calls = tool_calls
 
     async def execute(
         self,
@@ -101,11 +104,11 @@ class StreamMessageUseCase:
         chunk_count = 0
         last_ai_event = None
         thread = None
+        runner = None
+        streamed: list[TraceEvent] = []
         try:
             thread = await self._threads.get(thread_id)
-            runner = await self._registry.get_runner(
-                thread.agent_name, reasoning_effort=reasoning_effort
-            )
+            runner = await self._registry.get_runner(thread.agent_name, reasoning_effort=reasoning_effort)
             logger.info(LogMessage.CHAT_STREAM_STARTED, thread_id, thread.agent_name)
             turn_input = message if prepared is None else HumanTurnContent.from_prepared(prepared)
             async for event in runner.stream(thread_id, turn_input, turn_id):
@@ -117,6 +120,7 @@ class StreamMessageUseCase:
                 if event.type == TraceEventType.AI_MESSAGE:
                     last_ai_event = event
                 chunk_count += 1
+                streamed.append(event)
                 yield event
         except Exception:
             logger.exception(
@@ -124,6 +128,7 @@ class StreamMessageUseCase:
             )
             raise
         finally:
+            await self._project_stream_lifecycle(thread_id, runner, last_ai_event, streamed)
             # C1 no-orphan guarantee, stream twin (REQ-041/042/043/045): the
             # thread lookup and runner build happen INSIDE the try, so a turn
             # that already carries a prepared document is cleaned up on ANY
@@ -135,6 +140,39 @@ class StreamMessageUseCase:
             awaiting = _stream_awaiting_hitl(last_ai_event)
             agent = resolve_cleanup_agent(prepared, thread)
             await run_temporary_document_cleanup(self._cleaner, agent, thread_id, prepared, awaiting_hitl=awaiting)
+
+    async def _project_stream_lifecycle(
+        self, thread_id: str, runner, last_ai_event, streamed: list[TraceEvent]
+    ) -> None:
+        """Project the streamed trace onto the tool_calls rows (feat-hitl-tool-calls).
+
+        The SSE twin of SendMessageUseCase._persist_tool_call_lifecycle: results
+        always upsert; parked gates persist when the streamed AI_MESSAGE ended
+        AWAITING_HITL, aligned to the interrupt's action_requests (the runner
+        is still alive in the `finally`). Best effort: a projection failure
+        never breaks the response the client already received.
+        """
+        if self._tool_calls is None or not streamed:
+            return
+        from src.domain.services.chat.tool_call_projection import (
+            align_pending_gates,
+            derive_pending_gates,
+            derive_tool_results,
+        )
+
+        try:
+            results = derive_tool_results(streamed)
+            if results:
+                await self._tool_calls.upsert_results(thread_id, results)
+            awaiting = last_ai_event is not None and _stream_awaiting_hitl(last_ai_event)
+            if awaiting:
+                gates = derive_pending_gates(streamed)
+                gate_names = await runner.pending_gate_names(thread_id) if runner is not None else None
+                gates = align_pending_gates(gates, gate_names)
+                if gates:
+                    await self._tool_calls.sync_pending(thread_id, gates)
+        except Exception:  # noqa: BLE001 — projection is best effort
+            logger.exception(LogMessage.CHAT_STREAM_LIFECYCLE_PROJECT_FAILED, thread_id)
 
 
 def _stream_awaiting_hitl(last_ai_event) -> bool:  # noqa: ANN401 (TraceEvent | None)

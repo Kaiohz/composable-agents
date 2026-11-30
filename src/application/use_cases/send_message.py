@@ -35,14 +35,26 @@ from src.domain.entities.message import Message, MessageStatus
 from src.domain.entities.prepared_chat_turn import PreparedChatTurn
 from src.domain.errors.agent import AgentError
 from src.domain.errors.attachment import AttachmentValidationError
-from src.domain.errors.hitl import InvalidHitlActionError
+from src.domain.errors.hitl import (
+    HitlCoverageError,
+    HitlGateNotPendingError,
+    InvalidHitlActionError,
+    PendingGatesNotFoundError,
+)
 from src.domain.errors.messages import ErrorMessage
 from src.domain.logging.messages import LogMessage
 from src.domain.ports.agent_registry import AgentRegistry
 from src.domain.ports.temporary_document_cleaner import TemporaryDocumentCleaner
 from src.domain.ports.thread_repository import ThreadRepository
+from src.domain.ports.tool_call_repository import ToolCallRepository
 from src.domain.ports.trace_event_repository import TraceEventRepository
 from src.domain.services.chat.hitl_ban import banned_tools_since_last_human_message
+from src.domain.services.chat.tool_call_projection import (
+    align_pending_gates,
+    derive_pending_gates,
+    derive_tool_results,
+)
+from src.domain.services.trace.slimming import slim_trace_events
 
 if TYPE_CHECKING:
     from src.application.services.chat_attachments_service import ChatAttachmentsService
@@ -106,6 +118,12 @@ class SendMessageUseCase:
     The legacy single-decision shape (``action`` + ``tool_call_id`` +
     optional ``reason``/``edits``) is converted into a one-element decisions
     list for backward compatibility.
+
+    Tool-call lifecycle (feat-hitl-tool-calls): the trace batch is projected
+    onto the ``tool_calls``/``hitl_decisions`` rows — pending gates are
+    persisted when a turn parks, decisions are settled and executed calls
+    carry their result. Pre-park validation against the pending rows makes
+    the resume contract explicit (one decision per pending gate id).
     """
 
     def __init__(
@@ -115,12 +133,14 @@ class SendMessageUseCase:
         trace_repo: TraceEventRepository,
         attachments: "ChatAttachmentsService | None" = None,
         cleaner: TemporaryDocumentCleaner | None = None,
+        tool_calls: ToolCallRepository | None = None,
     ) -> None:
         self._registry = registry
         self._threads = threads
         self._trace_repo = trace_repo
         self._attachments = attachments
         self._cleaner = cleaner
+        self._tool_calls = tool_calls
 
     async def execute(
         self,
@@ -134,6 +154,7 @@ class SendMessageUseCase:
         decisions: list[HitlDecision] | None = None,
         prepared: PreparedChatTurn | None = None,
         reasoning_effort: str | None = None,
+        source: str = "chat",
     ) -> Message:
         """Dispatch the turn and guarantee the document cleanup (C1 no-orphan).
 
@@ -157,7 +178,7 @@ class SendMessageUseCase:
                 final_message = await self._run_human_turn(thread_id, thread, runner, message, prepared)
             else:
                 final_message = await self._run_hitl_turn(
-                    thread_id, thread, runner, action, tool_call_id, reason, edits, decisions
+                    thread_id, thread, runner, action, tool_call_id, reason, edits, decisions, source
                 )
             return final_message
         finally:
@@ -182,6 +203,7 @@ class SendMessageUseCase:
         turn_input = HumanTurnContent.from_prepared(prepared) if prepared is not None else str(message)
         final_message, trace = await runner.invoke(thread_id, turn_input, turn_id)
         await self._trace_repo.add_batch(thread_id, trace)
+        await self._persist_tool_call_lifecycle(thread_id, final_message, trace, runner)
         elapsed = time.monotonic() - start
         logger.info(
             LogMessage.CHAT_INVOKE_COMPLETE,
@@ -203,6 +225,7 @@ class SendMessageUseCase:
         reason: str | None,
         edits: dict[str, Any] | None,
         decisions: list[HitlDecision] | None,
+        source: str = "chat",
     ) -> Message:
         """Resume a HITL turn with the decisions and return the AI Message.
 
@@ -211,10 +234,16 @@ class SendMessageUseCase:
         :func:`banned_tools_since_last_human_message`) are passed to the
         runner so retries are auto-rejected instead of re-parking the
         thread on the same operation.
+
+        Contract validation (feat-hitl-tool-calls): when the thread carries
+        pending gate rows, the decisions must cover every pending tool call
+        id (422 with the explicit pending list otherwise) and reference only
+        still-pending ids (409 on a concurrent second resume).
         """
         if decisions is None:
             decisions = [HitlDecision(tool_call_id=tool_call_id, action=action, reason=reason, edits=edits)]  # type: ignore[arg-type]
 
+        await self._validate_resume_coverage(thread_id, decisions)
         logger.info(LogMessage.CHAT_HITL_RECEIVED, thread_id, thread.agent_name, "decisions", len(decisions))
         turn_id = str(uuid.uuid4())
         start = time.monotonic()
@@ -228,12 +257,88 @@ class SendMessageUseCase:
             # effort: a persist failure never masks the original error.
             partial_trace = getattr(error, "partial_trace", None)
             if partial_trace:
-                await self._persist_partial_trace(thread_id, partial_trace)
+                slimmed = slim_trace_events(partial_trace)
+                await self._persist_partial_trace(thread_id, slimmed)
+                await self._persist_tool_call_lifecycle(thread_id, None, slimmed, runner)
             raise
         await self._trace_repo.add_batch(thread_id, trace)
+        # Settle the owner's decisions (rows + audit), then complete the rows
+        # of executed calls and mark any new pending gates.
+        if self._tool_calls is not None:
+            try:
+                await self._tool_calls.decide(thread_id, decisions, source=source)
+            except Exception:
+                logger.exception(LogMessage.CHAT_TOOL_CALL_DECIDE_FAILED, thread_id)
+        await self._persist_tool_call_lifecycle(thread_id, final_message, trace, runner)
         elapsed = time.monotonic() - start
         logger.info(LogMessage.CHAT_HITL_COMPLETE, thread_id, thread.agent_name, elapsed, final_message.status)
         return final_message
+
+    async def _validate_resume_coverage(self, thread_id: str, decisions: list[HitlDecision]) -> None:
+        """Enforce the pending-gate contract before invoking the runner.
+
+        Legacy parks (pre-tool_calls rows) skip validation: the runner keeps
+        its own interrupt-state pairing. Only threads with pending rows are
+        contract-governed.
+        """
+        if self._tool_calls is None:
+            return
+        try:
+            pending = await self._tool_calls.pending(thread_id)
+        except Exception:
+            # Best effort: a repo failure never blocks the owner's decision.
+            logger.exception(LogMessage.CHAT_TOOL_CALL_VALIDATION_FAILED, thread_id)
+            return
+        if not pending:
+            # The thread carries no pending gate rows: either every gate is
+            # already decided (concurrent resume / replay → 409) or the park
+            # predates the projection (backfilled at deployment → rare).
+            raise PendingGatesNotFoundError(ErrorMessage.HITL_GATES_NOT_PENDING.format(thread_id=thread_id))
+        if not pending:
+            return
+        pending_ids = [gate.id for gate in pending]
+        provided_ids = [decision.tool_call_id for decision in decisions]
+        unknown = [gate_id for gate_id in provided_ids if gate_id not in pending_ids]
+        if unknown:
+            raise HitlGateNotPendingError(
+                ErrorMessage.HITL_GATE_NOT_PENDING.format(thread_id=thread_id, tool_call_id=unknown[0])
+            )
+        missing = [gate_id for gate_id in pending_ids if gate_id not in provided_ids]
+        if missing:
+            raise HitlCoverageError(
+                ErrorMessage.HITL_COVERAGE.format(
+                    thread_id=thread_id,
+                    pending_ids=", ".join(pending_ids),
+                    provided_ids=", ".join(provided_ids),
+                    missing_ids=", ".join(missing),
+                )
+            )
+
+    async def _persist_tool_call_lifecycle(self, thread_id: str, final_message, trace, runner) -> None:
+        """Project the turn's trace onto the tool_calls + hitl_decisions rows.
+
+        Pending gates: a TOOL_CALL of this trace with no TOOL_RESULT in it was
+        interrupted by the park (subagent calls included, ``source`` tags
+        intact), aligned to the middleware's action_requests so a non-gated
+        wrapper never demands a decision. Results: TOOL_RESULT rows mark
+        their call completed/failed. Results are persisted for terminal turns
+        AND gates (the calls executed before the interrupt keep their result
+        visible). Best effort: a projection failure never fails the turn.
+        """
+        if self._tool_calls is None:
+            return
+        try:
+            results = derive_tool_results(trace)
+            if results:
+                await self._tool_calls.upsert_results(thread_id, results)
+            if final_message is not None and final_message.status is MessageStatus.AWAITING_HITL:
+                gates = derive_pending_gates(trace)
+                gate_names = await runner.pending_gate_names(thread_id)
+                gates = align_pending_gates(gates, gate_names)
+                if gates:
+                    await self._tool_calls.sync_pending(thread_id, gates)
+        except Exception:
+            logger.exception(LogMessage.CHAT_TOOL_CALL_PROJECTION_FAILED, thread_id)
 
     async def _persist_partial_trace(self, thread_id: str, partial_trace: list) -> None:
         """Persist a failed resume's partial trace — best effort, never raises."""

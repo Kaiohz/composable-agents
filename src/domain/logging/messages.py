@@ -205,6 +205,16 @@ class LogMessage(StrEnum):
     CHAT_INVOKE_COMPLETE = "[thread=%s][agent=%s] Invoke elapsed=%.2fs, status=%s, len=%d"
     CHAT_HITL_RECEIVED = "[thread=%s][agent=%s] HITL action=%s tool_call_id=%s"
     CHAT_HITL_COMPLETE = "[thread=%s][agent=%s] HITL elapsed=%.2fs, status=%s"
+    CHAT_TOOL_CALL_PROJECTION_FAILED = "Tool call lifecycle projection failed for thread %s (continuing)"
+    CHAT_TOOL_CALL_DECIDE_FAILED = "Tool call decision recording failed for thread %s (continuing)"
+    CHAT_TOOL_CALL_VALIDATION_FAILED = "Pending-gate contract validation failed for thread %s (continuing)"
+    CHAT_STREAM_LIFECYCLE_PROJECT_FAILED = "Stream lifecycle projection failed for thread %s (continuing)"
+    APP_TOOL_CALLS_BACKFILL_SYNCED = "Backfilled %s pending tool_calls rows for thread %s"
+    APP_TOOL_CALLS_BACKFILL_THREAD_FAILED = "Tool_calls backfill failed for thread %s (continuing)"
+    APP_TOOL_CALLS_BACKFILL_FAILED = "Tool_calls backfill aborted (continuing)"
+    AGENT_PENDING_GATES_STATE_UNREADABLE = "Pending gate names unreadable for thread %s (fallback to trace-derived)"
+    THREAD_TOOL_CALLS_LISTED = "[thread=%s] Tool calls listed"
+    THREAD_HITL_PENDING_LISTED = "[thread=%s] Pending HITL gates listed: %s"
     CHAT_STREAM_STARTED = "[thread=%s][agent=%s] Stream started"
     CHAT_STREAM_ERROR_UC = "[thread=%s][agent=%s] Stream error after %d chunks"
     CHAT_STREAM_COMPLETE_PERSISTED = (
@@ -237,15 +247,9 @@ class LogMessage(StrEnum):
     HITL_RESUME_COMPLETE = "[thread=%s] HITL resume complete, elapsed=%.2fs, status=%s"
     HITL_RESUME_ERROR_LOG = "HITL resume error"
     HITL_NO_PENDING_INTERRUPT = "[thread=%s] HITL resume aborted: no pending interrupt"
-    HITL_AUTO_REJECT = (
-        "[thread=%s] HITL auto-reject round %d: tools %s re-attempted a rejected operation"
-    )
-    CHAT_HITL_BAN_DERIVATION_FAILED = (
-        "[thread=%s] HITL banned-tools derivation failed — continuing with an empty ban"
-    )
-    CHAT_HITL_PARTIAL_TRACE_PERSIST_FAILED = (
-        "[thread=%s] HITL partial-trace persistence failed on a failed resume"
-    )
+    HITL_AUTO_REJECT = "[thread=%s] HITL auto-reject round %d: tools %s re-attempted a rejected operation"
+    CHAT_HITL_BAN_DERIVATION_FAILED = "[thread=%s] HITL banned-tools derivation failed — continuing with an empty ban"
+    CHAT_HITL_PARTIAL_TRACE_PERSIST_FAILED = "[thread=%s] HITL partial-trace persistence failed on a failed resume"
     CHECKPOINTER_POSTGRES_UNAVAILABLE = "Postgres checkpointer unavailable, falling back to MemorySaver: %s"
 
     # --- DeepAgent runner / ToolNode patching ---

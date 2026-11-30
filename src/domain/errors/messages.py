@@ -185,6 +185,22 @@ class ErrorMessage(StrEnum):
     TRACE_FAILED_ADD = "Failed to add trace event to thread {thread_id}: {error}"
     TRACE_FAILED_LIST = "Failed to list trace events for thread {thread_id}: {error}"
     TRACE_FAILED_ADD_BATCH = "Failed to add batch trace events to thread {thread_id}: {error}"
+    TOOL_CALLS_FAILED_SYNC = "Failed to sync pending tool calls for thread {thread_id}: {error}"
+    TOOL_CALLS_FAILED_DECIDE = "Failed to record decisions for thread {thread_id}: {error}"
+    TOOL_CALLS_FAILED_RESULTS = "Failed to upsert tool call results for thread {thread_id}: {error}"
+    TOOL_CALLS_FAILED_LIST = "Failed to list tool calls for thread {thread_id}: {error}"
+    TOOL_CALLS_FAILED_GET = "Failed to get tool call row: {error}"
+    HITL_GATES_NOT_PENDING = (
+        "Thread {thread_id}: none of the tool calls are pending a decision "
+        "(already decided, or the park predates the tool_calls table)."
+    )
+    HITL_GATE_NOT_PENDING = (
+        "Thread {thread_id}: tool call {tool_call_id} is not pending a decision (already decided, or never parked)."
+    )
+    HITL_COVERAGE = (
+        "Thread {thread_id}: one decision per pending gate is required — "
+        "pending: {pending_ids}, provided: {provided_ids}, missing: {missing_ids}."
+    )
 
     # --- LLM usage observability (dashboard spec §1-§5) ---
     TRACE_USAGE_AGGREGATE_FAILED = "Failed to aggregate LLM usage: {error}"
@@ -332,6 +348,7 @@ class ErrorMessage(StrEnum):
     ATTACHMENT_MCP_DELETE_FAILED = "Temporary document cleanup failed (objects may remain in chat_tmp): {error}"
     ATTACHMENT_UNAVAILABLE = "Attachments are not supported for this deployment (attachment service not wired)."
     PDF_TOOL_ERROR = "create_pdf rejected the request: {reason}"
+    THREAD_TOOL_CALL_NOT_FOUND = "Tool call {tool_call_id} not found on this thread."
 
 
 def tmpl(template: str) -> Template:

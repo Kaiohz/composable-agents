@@ -73,9 +73,7 @@ class FilesMcpClient(ABC):
         ...
 
     @abstractmethod
-    async def temporary_delete(
-        self, server: McpServerConfig, *, object_path: str, agent_name: str
-    ) -> None:
+    async def temporary_delete(self, server: McpServerConfig, *, object_path: str, agent_name: str) -> None:
         """Delete a temporary object via the MCP ``temporary_delete_file`` tool.
 
         Idempotent (REQ-045): an already-deleted object is not an error.

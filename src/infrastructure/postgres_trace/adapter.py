@@ -22,6 +22,7 @@ from src.domain.errors.messages import ErrorMessage
 from src.domain.errors.storage import StorageError
 from src.domain.errors.thread import ThreadNotFoundError
 from src.domain.ports.trace_event_repository import TraceEventRepository
+from src.domain.services.trace.slimming import slim_trace_events
 from src.infrastructure.database.models.thread import ThreadModel
 from src.infrastructure.database.models.trace_event import TraceEventModel
 from src.infrastructure.database.rls_context import current_user_id
@@ -98,6 +99,10 @@ class PostgresTraceEventRepository(TraceEventRepository):
     async def add_batch(self, thread_id: str, events: list[TraceEvent]) -> None:
         """Persist a batch of trace events atomically.
 
+        The batch runs through the storage-slimming transformation first
+        (thinking fragments aggregated per block, tool results capped) so the
+        audit log stays query-friendly without losing the reasoning.
+
         Uses ``session.add_all`` for a single round-trip insert.
 
         Args:
@@ -108,10 +113,11 @@ class PostgresTraceEventRepository(TraceEventRepository):
             ThreadNotFoundError: If the thread does not exist.
             StorageError: On infrastructure failure.
         """
+        batch = slim_trace_events(events)
         async with AsyncSession(self._engine, expire_on_commit=False) as session:
             try:
                 thread = await self._assert_thread_exists(session, thread_id)
-                session.add_all([self._to_model(e, user_id=thread.user_id) for e in events])
+                session.add_all([self._to_model(e, user_id=thread.user_id) for e in batch])
                 await session.commit()
             except ThreadNotFoundError:
                 raise
@@ -221,6 +227,21 @@ class PostgresTraceEventRepository(TraceEventRepository):
                         )
                     )
                     .order_by(TraceEventModel.timestamp, TraceEventModel.sequence)
+                )
+                return [_model_to_event(m) for m in result.scalars().all()]
+            except SQLAlchemyError as e:
+                raise StorageError(ErrorMessage.TRACE_FAILED_LIST.format(thread_id=thread_id, error=e)) from e
+
+    async def list_by_event_id(self, thread_id: str, event_id: str) -> list[TraceEvent]:
+        """Fetch ONE trace event by its id (thread-scoped, single PK lookup)."""
+        async with AsyncSession(self._engine, expire_on_commit=False) as session:
+            try:
+                await self._assert_thread_exists(session, thread_id)
+                result = await session.execute(
+                    select(TraceEventModel).where(
+                        TraceEventModel.thread_id == thread_id,
+                        TraceEventModel.id == event_id,
+                    )
                 )
                 return [_model_to_event(m) for m in result.scalars().all()]
             except SQLAlchemyError as e:

@@ -84,9 +84,7 @@ async def _start_gated_thread(client, headers, parent: str) -> str:
     thread = await create_thread(client, headers, parent)
     assert thread.status_code == 201, thread.text
     thread_id = thread.json()["id"]
-    response = await client.post(
-        f"/api/v1/chat/{thread_id}", headers=headers, json={"message": "run"}
-    )
+    response = await client.post(f"/api/v1/chat/{thread_id}", headers=headers, json={"message": "run"})
     assert response.status_code == 200, response.text
     assert response.json().get("status") == "awaiting_hitl", response.json()
     return thread_id
@@ -108,9 +106,7 @@ async def _trace_events(client, headers, thread_id: str) -> list[dict]:
 
 
 class TestHitlRejectFinality:
-    async def test_rejected_tool_retry_is_auto_rejected_and_never_resurfaces(
-        self, client, users, stub_llm
-    ):
+    async def test_rejected_tool_retry_is_auto_rejected_and_never_resurfaces(self, client, users, stub_llm):
         """The owner rejects the gate; the parent re-delegates the SAME gated
         operation; the retry must be auto-rejected without a new owner
         decision and the turn must complete."""
@@ -143,14 +139,15 @@ class TestHitlRejectFinality:
         reject = await _reject(client, users["a"]["headers"], thread_id, GATED_CALL_ID)
         assert reject.status_code == 200, f"reject decision failed: {reject.text}"
         assert reject.json().get("status") != "awaiting_hitl", (
-            "a retry of a rejected operation must NOT surface a new gate "
-            f"to the owner: {reject.json()}"
+            f"a retry of a rejected operation must NOT surface a new gate to the owner: {reject.json()}"
         )
         assert CALLS == [], "neither the rejected call nor the retried call may execute"
 
         events = await _trace_events(client, users["a"]["headers"], thread_id)
         decisions = [e for e in events if e.get("type") == "hitl_decision"]
-        owner_rejects = [e for e in decisions if e.get("name") == "reject" and not (e.get("metadata") or {}).get("auto")]
+        owner_rejects = [
+            e for e in decisions if e.get("name") == "reject" and not (e.get("metadata") or {}).get("auto")
+        ]
         auto_rejects = [e for e in decisions if (e.get("metadata") or {}).get("auto")]
         assert owner_rejects, "the owner reject decision must be recorded in the trace"
         assert (owner_rejects[-1].get("metadata") or {}).get("tool_name") == "dangerous_action", (
@@ -255,8 +252,7 @@ class TestHitlRejectFinality:
         )
         assert response.status_code == 200, response.text
         assert response.json().get("status") == "awaiting_hitl", (
-            f"a new human message must lift the rejection ban and surface the gate "
-            f"again: {response.json()}"
+            f"a new human message must lift the rejection ban and surface the gate again: {response.json()}"
         )
         assert CALLS == [], "the gate must still hold before the new decision"
 
@@ -323,9 +319,7 @@ class TestHitlRejectFinality:
             f"the re-attempt at the trace-banned tool must be auto-rejected without "
             f"a new owner decision: {approve.json()}"
         )
-        assert CALLS == ["other:beta"], (
-            f"only the newly approved tool may execute: {CALLS}"
-        )
+        assert CALLS == ["other:beta"], f"only the newly approved tool may execute: {CALLS}"
 
     async def test_approving_a_previously_rejected_tool_un_bans_it(self, client, users, stub_llm):
         """In a MIXED park (a banned tool + a new one) the owner may approve
