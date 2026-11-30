@@ -33,6 +33,7 @@ from src.application.routes.traces import router as traces_router
 from src.application.routes.user_llm_settings import router as user_llm_settings_router
 from src.application.routes.users import router as users_router
 from src.application.routes.websocket import router as websocket_router
+from src.application.use_cases.backfill_tool_calls import backfill_tool_calls_after_upgrade
 from src.config import (
     Settings,  # type: ignore[call-arg]  # noqa: F401  # env-resolved required fields (pydantic-settings)
 )
@@ -67,7 +68,6 @@ from src.domain.errors.hitl import (
     InvalidHitlActionError,
     PendingGatesNotFoundError,
 )
-from src.application.use_cases.backfill_tool_calls import backfill_tool_calls_after_upgrade
 from src.domain.errors.llm import LlmNotConfiguredError
 from src.domain.errors.mcp import McpError
 from src.domain.errors.model import ModelInUseError, ModelNotFoundError

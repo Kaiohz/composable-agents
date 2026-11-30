@@ -7,7 +7,7 @@ plumbing follow :mod:`src.infrastructure.postgres_trace.adapter`.
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -18,11 +18,11 @@ from src.domain.entities.tool_call import (
     ToolCall,
     ToolCallStatus,
     ToolResultRef,
+    new_hitl_decision_id,
 )
-from src.domain.entities.tool_call import new_hitl_decision_id
+from src.domain.errors.hitl import HitlGateNotPendingError
 from src.domain.errors.messages import ErrorMessage
 from src.domain.errors.storage import StorageError
-from src.domain.errors.hitl import HitlGateNotPendingError
 from src.domain.ports.tool_call_repository import ToolCallRepository
 from src.domain.services.chat.tool_call_projection import decision_status
 from src.infrastructure.database.models.hitl_decision import HitlDecisionModel
@@ -172,9 +172,7 @@ class PostgresToolCallRepository(ToolCallRepository):
             except SQLAlchemyError as e:
                 raise StorageError(ErrorMessage.TOOL_CALLS_FAILED_DECIDE.format(thread_id=thread_id, error=e)) from e
 
-    async def upsert_results(
-        self, thread_id: str, results: list[ToolResultRef], user_id: str | None = None
-    ) -> None:
+    async def upsert_results(self, thread_id: str, results: list[ToolResultRef], user_id: str | None = None) -> None:
         async with AsyncSession(self._engine, expire_on_commit=False) as session:
             try:
                 owner = user_id if user_id is not None else await self._resolve_user_id(session, thread_id)
@@ -247,19 +245,3 @@ class PostgresToolCallRepository(ToolCallRepository):
                 return _model_to_call(model) if model is not None else None
             except SQLAlchemyError as e:
                 raise StorageError(ErrorMessage.TOOL_CALLS_FAILED_GET.format(error=e)) from e
-
-    async def pending_count(self, thread_id: str, tool_call_ids: list[str]) -> int:
-        if not tool_call_ids:
-            return 0
-        async with AsyncSession(self._engine, expire_on_commit=False) as session:
-            try:
-                result = await session.execute(
-                    select(func.count())
-                    .select_from(ToolCallModel)
-                    .where(ToolCallModel.thread_id == thread_id)
-                    .where(ToolCallModel.status == ToolCallStatus.PENDING.value)
-                    .where(ToolCallModel.id.in_(tool_call_ids))
-                )
-                return int(result.scalar_one())
-            except SQLAlchemyError as e:
-                raise StorageError(ErrorMessage.TOOL_CALLS_FAILED_LIST.format(thread_id=thread_id, error=e)) from e

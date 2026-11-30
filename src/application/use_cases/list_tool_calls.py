@@ -1,7 +1,7 @@
 """ListToolCallsUseCase — lightweight tool-call rows for a thread."""
 
-from src.domain.ports.tool_call_repository import ToolCallRepository
 from src.domain.entities.tool_call import ToolCall, ToolCallStatus
+from src.domain.ports.tool_call_repository import ToolCallRepository
 
 
 class ListToolCallsUseCase:

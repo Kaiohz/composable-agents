@@ -11,7 +11,6 @@ calls — the root cause of the 2026-11-30 "mismatch" incident).
 
 import json
 
-from src.domain.entities.hitl_decision import HitlDecision
 from src.domain.entities.tool_call import PendingGate, ToolCallStatus, ToolResultRef
 from src.domain.entities.trace_event import TraceEvent, TraceEventType
 
@@ -127,8 +126,3 @@ def decision_status(action: str) -> ToolCallStatus:
         "edit": ToolCallStatus.EDITED,
     }
     return mapping[action]
-
-
-def decisions_as_outcomes(decisions: list[HitlDecision]) -> list[tuple[str, ToolCallStatus]]:
-    """(tool_call_id, decided_status) pairs, preserving decision order."""
-    return [(d.tool_call_id, decision_status(d.action)) for d in decisions]

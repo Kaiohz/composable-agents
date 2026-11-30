@@ -10,6 +10,7 @@ Entry point: the REAL chat chain (POST /chat with decisions).
 
 import pytest
 import pytest_asyncio
+
 from tests.behavioral.composable_mcp.conftest import assistant_text, assistant_tool_call
 from tests.behavioral.conftest import configure_llm_credentials, create_thread
 from tests.behavioral.tool_calls.conftest import GateHelpers
@@ -23,7 +24,7 @@ async def parked_root_gate(client, users, stub_llm):
     headers = users["a"]["headers"]
     agent = await GateHelpers.import_root_gated_agent(client, headers)
     await configure_llm_credentials(client, headers)
-    from tests.behavioral.composable_mcp.conftest import assistant_tool_call, assistant_text
+    from tests.behavioral.composable_mcp.conftest import assistant_text
 
     stub_llm.script(
         assistant_tool_call("dangerous_action", {"target": "alpha"}, call_id="call_root_1"),
@@ -55,9 +56,7 @@ class TestResumeCoverageValidation:
         response = await client.post(
             f"/api/v1/chat/{thread_id}",
             headers=headers,
-            json={
-                "decisions": [{"tool_call_id": call_id, "action": "approve", "reason": "owner OK"}]
-            },
+            json={"decisions": [{"tool_call_id": call_id, "action": "approve", "reason": "owner OK"}]},
         )
         assert response.status_code == 200, response.text
         pending = await _fetch_pending(client, headers, thread_id)
@@ -69,7 +68,7 @@ class TestResumeCoverageValidation:
         assert row is not None, calls.json()
         # approve then execute: the row settles as completed (result upsert)
         assert row.get("status") in ("approved", "completed"), row
-        assert (row.get("decided_at") or row.get("result_summary")), row
+        assert row.get("decided_at") or row.get("result_summary"), row
 
     async def test_partial_coverage_lists_missing_pending_ids(self, client, users, stub_llm, parked_subagent_two):
         """AC2 — a resume with ONE decision when TWO gates are pending is
@@ -79,11 +78,7 @@ class TestResumeCoverageValidation:
         response = await client.post(
             f"/api/v1/chat/{thread_id}",
             headers=headers,
-            json={
-                "decisions": [
-                    {"tool_call_id": pending_ids[0], "action": "approve", "reason": "one of two"}
-                ]
-            },
+            json={"decisions": [{"tool_call_id": pending_ids[0], "action": "approve", "reason": "one of two"}]},
         )
         assert response.status_code == 422, (response.status_code, response.text)
         detail = response.json()

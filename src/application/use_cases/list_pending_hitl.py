@@ -1,7 +1,7 @@
 """ListPendingHitlUseCase — the exact gates awaiting a decision."""
 
-from src.domain.ports.tool_call_repository import ToolCallRepository
 from src.domain.entities.tool_call import ToolCall
+from src.domain.ports.tool_call_repository import ToolCallRepository
 
 
 class ListPendingHitlUseCase:

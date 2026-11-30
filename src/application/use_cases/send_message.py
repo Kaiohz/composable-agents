@@ -293,9 +293,7 @@ class SendMessageUseCase:
             # The thread carries no pending gate rows: either every gate is
             # already decided (concurrent resume / replay → 409) or the park
             # predates the projection (backfilled at deployment → rare).
-            raise PendingGatesNotFoundError(
-                ErrorMessage.HITL_GATES_NOT_PENDING.format(thread_id=thread_id)
-            )
+            raise PendingGatesNotFoundError(ErrorMessage.HITL_GATES_NOT_PENDING.format(thread_id=thread_id))
         if not pending:
             return
         pending_ids = [gate.id for gate in pending]

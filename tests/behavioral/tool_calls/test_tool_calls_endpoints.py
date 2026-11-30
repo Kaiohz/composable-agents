@@ -8,13 +8,13 @@ Entry point: the REAL chat chain (POST /chat) + the REAL threads routes.
 
 import pytest
 import pytest_asyncio
+
 from tests.behavioral.composable_mcp.conftest import assistant_text, assistant_tool_call
 from tests.behavioral.conftest import (
     configure_llm_credentials,
     create_agent_yaml,
     create_thread,
 )
-from tests.behavioral.tool_calls.conftest import GateHelpers
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -67,9 +67,7 @@ class TestToolCallsListEndpoint:
         """AC9 — a non-gated executed tool call is persisted as a completed
         row carrying name, args and a non-empty result summary."""
         ctx = completed_run
-        response = await ctx.client.get(
-            f"/api/v1/threads/{ctx.thread_id}/tool-calls", headers=ctx.headers
-        )
+        response = await ctx.client.get(f"/api/v1/threads/{ctx.thread_id}/tool-calls", headers=ctx.headers)
         assert response.status_code == 200, response.text
         calls = response.json()
         assert isinstance(calls, list), calls
@@ -111,9 +109,7 @@ class TestToolCallsListEndpoint:
 
     async def test_foreign_thread_is_not_readable(self, completed_run, users):
         ctx = completed_run
-        foreign = await ctx.client.get(
-            f"/api/v1/threads/{ctx.thread_id}/tool-calls", headers=users["b"]["headers"]
-        )
+        foreign = await ctx.client.get(f"/api/v1/threads/{ctx.thread_id}/tool-calls", headers=users["b"]["headers"])
         assert foreign.status_code == 404, foreign.text
 
 
@@ -122,9 +118,7 @@ class TestToolCallDetailEndpoint:
         """AC7 — the detail endpoint with include_result=true carries the FULL
         result payload (the list endpoint only carries the summary)."""
         ctx = completed_run
-        listing = await ctx.client.get(
-            f"/api/v1/threads/{ctx.thread_id}/tool-calls", headers=ctx.headers
-        )
+        listing = await ctx.client.get(f"/api/v1/threads/{ctx.thread_id}/tool-calls", headers=ctx.headers)
         rows = [r for r in listing.json() if r.get("name") == "dangerous_action"]
         assert rows, listing.json()
         call_id = rows[0].get("tool_call_id") or rows[0].get("id")
@@ -135,9 +129,7 @@ class TestToolCallDetailEndpoint:
         )
         assert detail.status_code == 200, detail.text
         body = detail.json()
-        assert body.get("result") is not None, (
-            f"include_result=true must carry the full result: {body}"
-        )
+        assert body.get("result") is not None, f"include_result=true must carry the full result: {body}"
         summary = rows[0].get("result_summary") or ""
         result_text = body.get("result") if isinstance(body.get("result"), str) else str(body.get("result"))
         assert len(result_text) >= len(summary), (

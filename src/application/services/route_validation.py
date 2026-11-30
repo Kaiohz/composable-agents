@@ -166,9 +166,7 @@ def memory_store_path(filename: str, agent_scope: str | None = None) -> str:
     # User × agent directive: a FLAT (no '/') filename never resolves into the
     # personal namespace — memories are scoped user × agent; scope-less
     # sessions must carry the '{agent_slug}/{name}' shape.
-    raise StoreFileNotFoundError(
-        ErrorMessage.MCP_MEMORY_AGENT_REQUIRED.format(name=filename)
-    )
+    raise StoreFileNotFoundError(ErrorMessage.MCP_MEMORY_AGENT_REQUIRED.format(name=filename))
 
 
 def memories_prefix(agent_scope: str | None = None) -> str:

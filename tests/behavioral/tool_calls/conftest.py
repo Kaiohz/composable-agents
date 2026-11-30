@@ -9,7 +9,7 @@ the agents suite.
 import uuid
 
 from tests.behavioral.composable_mcp.conftest import assistant_text, assistant_tool_call
-from tests.behavioral.conftest import create_agent_yaml, create_thread
+from tests.behavioral.conftest import create_agent_yaml
 
 GATED_TOOL_PATH = "tests.behavioral.agents._hitl_gate_tools:dangerous_action"
 GATED_TOOL_NAME = "dangerous_action"
@@ -124,9 +124,7 @@ class GateHelpers:
             "    description: Runs the gated action.\n"
             f"    agent_ref: {child}\n"
             "hitl:\n"
-            "  rules:\n"
-            + rules
-            + "debug: false\n"
+            "  rules:\n" + rules + "debug: false\n"
         )
         _, resp = await create_agent_yaml(client, headers, yaml_text, parent)
         assert resp.status_code == 201, f"parent import failed: {resp.text}"

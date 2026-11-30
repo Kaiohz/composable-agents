@@ -910,8 +910,8 @@ class DeepAgentRunner(AgentRunner):
         for tc in getattr(last_ai_message, "tool_calls", []) or []:
             tc_id = tc.get("id")
             if tc_id is not None:
-                names[tc_id] = tc.get("name")
-        names.update({tc_id: ar.get("name") for tc_id, ar in pairs if ar.get("name")})
+                names[tc_id] = tc.get("name") or ""
+        names.update({tc_id: ar.get("name") or "" for tc_id, ar in pairs if ar.get("name")})
         return names
 
     @staticmethod

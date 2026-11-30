@@ -195,8 +195,7 @@ class ErrorMessage(StrEnum):
         "(already decided, or the park predates the tool_calls table)."
     )
     HITL_GATE_NOT_PENDING = (
-        "Thread {thread_id}: tool call {tool_call_id} is not pending a decision "
-        "(already decided, or never parked)."
+        "Thread {thread_id}: tool call {tool_call_id} is not pending a decision (already decided, or never parked)."
     )
     HITL_COVERAGE = (
         "Thread {thread_id}: one decision per pending gate is required — "

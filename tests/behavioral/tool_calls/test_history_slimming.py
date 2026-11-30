@@ -8,6 +8,7 @@ Entry point: the REAL chat chain with scripted reasoning deltas + the REAL
 """
 
 import pytest
+
 from tests.behavioral.composable_mcp.conftest import assistant_thinking
 from tests.behavioral.conftest import configure_llm_credentials, create_thread
 from tests.behavioral.tool_calls.conftest import GateHelpers
@@ -40,15 +41,8 @@ class TestThinkingSlimming:
         assert history.status_code == 200, history.text
         turns = history.json().get("turns") or []
         assert turns, "one turn is expected"
-        thinking = [
-            e
-            for turn in turns
-            for e in (turn.get("events") or [])
-            if e.get("type") == "thinking"
-        ]
-        assert len(thinking) == 1, (
-            f"exactly ONE aggregated THINKING event is expected per turn: got {len(thinking)}"
-        )
+        thinking = [e for turn in turns for e in (turn.get("events") or []) if e.get("type") == "thinking"]
+        assert len(thinking) == 1, f"exactly ONE aggregated THINKING event is expected per turn: got {len(thinking)}"
         content = thinking[0].get("content") or ""
         assert len(content) <= 33_000, f"the aggregated thinking event must be capped: {len(content)}"
 

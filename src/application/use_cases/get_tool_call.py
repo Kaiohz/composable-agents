@@ -1,9 +1,9 @@
 """GetToolCallUseCase — one row, with its full result when asked."""
 
-from src.domain.ports.tool_call_repository import ToolCallRepository
-from src.domain.ports.trace_event_repository import TraceEventRepository
 from src.domain.entities.tool_call import ToolCall
 from src.domain.entities.trace_event import TraceEventType
+from src.domain.ports.tool_call_repository import ToolCallRepository
+from src.domain.ports.trace_event_repository import TraceEventRepository
 
 
 class GetToolCallUseCase:
@@ -47,8 +47,7 @@ class GetToolCallUseCase:
         matched = [
             e
             for e in events
-            if e.type is TraceEventType.TOOL_RESULT
-            and (e.metadata or {}).get("tool_call_id") == call.id
+            if e.type is TraceEventType.TOOL_RESULT and (e.metadata or {}).get("tool_call_id") == call.id
         ]
         if not matched:
             return None

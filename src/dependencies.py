@@ -35,8 +35,11 @@ from src.application.use_cases.delete_thread import DeleteThreadUseCase
 from src.application.use_cases.get_agent_config import GetAgentConfigUseCase
 from src.application.use_cases.get_thread import GetThreadUseCase
 from src.application.use_cases.get_thread_history import GetThreadHistoryUseCase
+from src.application.use_cases.get_tool_call import GetToolCallUseCase
 from src.application.use_cases.list_agent_configs import ListAgentConfigsUseCase
+from src.application.use_cases.list_pending_hitl import ListPendingHitlUseCase
 from src.application.use_cases.list_threads import ListThreadsUseCase
+from src.application.use_cases.list_tool_calls import ListToolCallsUseCase
 from src.application.use_cases.list_traces import ListTracesUseCase
 from src.application.use_cases.load_agent_config import LoadAgentConfigUseCase
 from src.application.use_cases.manage_store_file import (
@@ -68,13 +71,6 @@ from src.application.use_cases.prompt.manage_prompts import (
 from src.application.use_cases.run_agent_one_shot import RunAgentOneShotUseCase
 from src.application.use_cases.send_message import SendMessageUseCase
 from src.application.use_cases.stream_message import StreamMessageUseCase
-from src.application.use_cases.get_thread import GetThreadUseCase
-from src.application.use_cases.get_thread_history import GetThreadHistoryUseCase
-from src.application.use_cases.get_tool_call import GetToolCallUseCase
-from src.application.use_cases.list_pending_hitl import ListPendingHitlUseCase
-from src.application.use_cases.list_tool_calls import ListToolCallsUseCase
-from src.domain.ports.tool_call_repository import ToolCallRepository
-from src.infrastructure.postgres_tool_call.adapter import PostgresToolCallRepository
 from src.application.use_cases.trace_usage import GetTopUsageRunsUseCase, GetTraceUsageUseCase
 from src.application.use_cases.update_agent_config import UpdateAgentConfigUseCase
 from src.application.use_cases.user.get_current_user import GetCurrentUserUseCase
@@ -104,6 +100,7 @@ from src.domain.ports.rag_space_provisioner import RagSpaceProvisioner
 from src.domain.ports.store_file_repository import StoreFileRepository
 from src.domain.ports.temporary_document_cleaner import TemporaryDocumentCleaner
 from src.domain.ports.thread_repository import ThreadRepository
+from src.domain.ports.tool_call_repository import ToolCallRepository
 from src.domain.ports.trace_event_repository import TraceEventRepository
 from src.domain.ports.trace_summary_repository import TraceSummaryRepository
 from src.domain.ports.trace_usage_repository import TraceUsageRepository
@@ -132,6 +129,7 @@ from src.infrastructure.postgres_model.adapter import PostgresModelRepository
 from src.infrastructure.postgres_prompt.adapter import PostgresPromptRepository
 from src.infrastructure.postgres_repository.adapter import PostgresAgentConfigRepository
 from src.infrastructure.postgres_thread.adapter import PostgresThreadRepository
+from src.infrastructure.postgres_tool_call.adapter import PostgresToolCallRepository
 from src.infrastructure.postgres_trace.adapter import PostgresTraceEventRepository
 from src.infrastructure.postgres_trace.summary_repository import PostgresTraceSummaryRepository
 from src.infrastructure.postgres_trace.usage_repository import PostgresTraceUsageRepository
@@ -264,6 +262,7 @@ class CompositionRoot:
     agent_registry: AgentRegistry | None = None
     thread_repository: ThreadRepository | None = None
     trace_event_repository: TraceEventRepository | None = None
+    tool_call_repository: ToolCallRepository | None = None
     trace_summary_repository: TraceSummaryRepository | None = None
     store_file_repository: StoreFileRepository | None = None
     api_key_repository: ApiKeyRepository | None = None
@@ -783,10 +782,12 @@ def get_mcp_registry_client() -> McpRegistryClient:
             # onto the internal builtin base: pod egress to the public
             # ingress is flaky (DNS/unreachable), the ClusterIP is not.
             internal_rewrite_provider=(
-                (lambda: (
-                    settings.mcp_registry_public_host,
-                    settings.builtin_mcp_base_url,
-                ))
+                (
+                    lambda: (
+                        settings.mcp_registry_public_host,
+                        settings.builtin_mcp_base_url,
+                    )
+                )
                 if settings.mcp_registry_public_host and settings.builtin_mcp_base_url
                 else None
             ),

@@ -185,9 +185,7 @@ class PostgresThreadRepository(ThreadRepository):
             select(TraceEventModel)
             .filter(
                 TraceEventModel.thread_id == thread_id,
-                TraceEventModel.type.in_(
-                    [TraceEventType.HUMAN_MESSAGE.value, TraceEventType.AI_MESSAGE.value]
-                ),
+                TraceEventModel.type.in_([TraceEventType.HUMAN_MESSAGE.value, TraceEventType.AI_MESSAGE.value]),
             )
             .order_by(TraceEventModel.timestamp, TraceEventModel.sequence)
         )
@@ -205,10 +203,7 @@ class PostgresThreadRepository(ThreadRepository):
                     stmt = stmt.where(ThreadModel.user_id == uid)
                 models = (await session.execute(stmt)).scalars().all()
                 message_events = await self._load_message_events_multi(session, [r.id for r in models])
-                return [
-                    _model_to_thread(model, message_events.get(model.id, []))
-                    for model in models
-                ]
+                return [_model_to_thread(model, message_events.get(model.id, [])) for model in models]
             except SQLAlchemyError as e:
                 raise StorageError(ErrorMessage.THREAD_FAILED_LIST.format(error=e)) from e
 
@@ -221,9 +216,7 @@ class PostgresThreadRepository(ThreadRepository):
             select(TraceEventModel)
             .filter(
                 TraceEventModel.thread_id.in_(thread_ids),
-                TraceEventModel.type.in_(
-                    [TraceEventType.HUMAN_MESSAGE.value, TraceEventType.AI_MESSAGE.value]
-                ),
+                TraceEventModel.type.in_([TraceEventType.HUMAN_MESSAGE.value, TraceEventType.AI_MESSAGE.value]),
             )
             .order_by(TraceEventModel.timestamp, TraceEventModel.sequence)
         )

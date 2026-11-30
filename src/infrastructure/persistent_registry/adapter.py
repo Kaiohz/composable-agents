@@ -248,9 +248,7 @@ class PersistentAgentRegistry(AgentRegistry):
                 reasoning_effort=reasoning_effort,
             )
             fingerprint = await self._runner_fingerprint(agent_name)
-            self._runners[key] = _CacheEntry(
-                runner=runner, fingerprint=fingerprint, reasoning_effort=reasoning_effort
-            )
+            self._runners[key] = _CacheEntry(runner=runner, fingerprint=fingerprint, reasoning_effort=reasoning_effort)
             logger.info(LogMessage.AGENT_CACHED, agent_name)
             return runner
 

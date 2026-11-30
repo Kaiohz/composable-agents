@@ -108,9 +108,7 @@ class StreamMessageUseCase:
         streamed: list[TraceEvent] = []
         try:
             thread = await self._threads.get(thread_id)
-            runner = await self._registry.get_runner(
-                thread.agent_name, reasoning_effort=reasoning_effort
-            )
+            runner = await self._registry.get_runner(thread.agent_name, reasoning_effort=reasoning_effort)
             logger.info(LogMessage.CHAT_STREAM_STARTED, thread_id, thread.agent_name)
             turn_input = message if prepared is None else HumanTurnContent.from_prepared(prepared)
             async for event in runner.stream(thread_id, turn_input, turn_id):
@@ -143,7 +141,9 @@ class StreamMessageUseCase:
             agent = resolve_cleanup_agent(prepared, thread)
             await run_temporary_document_cleanup(self._cleaner, agent, thread_id, prepared, awaiting_hitl=awaiting)
 
-    async def _project_stream_lifecycle(self, thread_id: str, runner, last_ai_event, streamed: list[TraceEvent]) -> None:
+    async def _project_stream_lifecycle(
+        self, thread_id: str, runner, last_ai_event, streamed: list[TraceEvent]
+    ) -> None:
         """Project the streamed trace onto the tool_calls rows (feat-hitl-tool-calls).
 
         The SSE twin of SendMessageUseCase._persist_tool_call_lifecycle: results

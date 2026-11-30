@@ -10,6 +10,7 @@ Spec: specs/composable-hitl-tool-calls-delivery.md (R4 + AC1).
 
 import pytest
 import pytest_asyncio
+
 from tests.behavioral.composable_mcp.conftest import assistant_text
 from tests.behavioral.conftest import configure_llm_credentials, create_thread
 from tests.behavioral.tool_calls.conftest import GATED_TOOL_NAME, GateHelpers
@@ -37,9 +38,7 @@ class TestPendingHitlEndpoint:
         stub_llm.script(*GateHelpers.scripted_subagent_park())
         created = await create_thread(client, headers, parent)
         thread_id = created.json()["id"]
-        response = await client.post(
-            f"/api/v1/chat/{thread_id}", headers=headers, json={"message": "run"}
-        )
+        response = await client.post(f"/api/v1/chat/{thread_id}", headers=headers, json={"message": "run"})
         assert response.status_code == 200, response.text
         body = response.json()
         assert body.get("status") == "awaiting_hitl", f"park expected: {body}"
@@ -54,9 +53,7 @@ class TestPendingHitlEndpoint:
         thread_id, task_call_id = parked_subagent
         assert task_call_id, "the parked turn must expose the task tool call id"
 
-        pending = await client.get(
-            f"/api/v1/threads/{thread_id}/hitl/pending", headers=headers
-        )
+        pending = await client.get(f"/api/v1/threads/{thread_id}/hitl/pending", headers=headers)
         assert pending.status_code == 200, pending.text
         gates = pending.json()
         assert isinstance(gates, list), f"a list of pending gates is expected: {gates}"
@@ -67,22 +64,14 @@ class TestPendingHitlEndpoint:
         approve = await client.post(
             f"/api/v1/chat/{thread_id}",
             headers=headers,
-            json={
-                "decisions": [
-                    {"tool_call_id": task_call_id, "action": "approve", "reason": "owner OK"}
-                ]
-            },
+            json={"decisions": [{"tool_call_id": task_call_id, "action": "approve", "reason": "owner OK"}]},
         )
         assert approve.status_code == 200, approve.text
         body = approve.json()
         if body.get("status") == "awaiting_hitl":
-            resumed_ids = [
-                c.get("id") for c in (body.get("tool_calls") or []) if c.get("name") == GATED_TOOL_NAME
-            ]
+            resumed_ids = [c.get("id") for c in (body.get("tool_calls") or []) if c.get("name") == GATED_TOOL_NAME]
             assert resumed_ids and resumed_ids[0], f"the parked subagent gate id is visible: {body}"
-            pending = await client.get(
-                f"/api/v1/threads/{thread_id}/hitl/pending", headers=headers
-            )
+            pending = await client.get(f"/api/v1/threads/{thread_id}/hitl/pending", headers=headers)
             gates = pending.json()
             assert [g.get("id") for g in gates] == [resumed_ids[0]], (
                 f"the SUBAGENT gate surfaces with its exact id: {gates}"
@@ -91,7 +80,7 @@ class TestPendingHitlEndpoint:
 
     async def test_empty_list_when_no_pending_gates(self, client, users, stub_llm):
         """A thread whose only tool call COMPLETED (no park) → empty pending."""
-        from tests.behavioral.composable_mcp.conftest import assistant_tool_call, assistant_text
+        from tests.behavioral.composable_mcp.conftest import assistant_tool_call
 
         headers = users["a"]["headers"]
         agent = await GateHelpers.import_ungated_tool_agent(client, headers)
@@ -115,16 +104,12 @@ class TestPendingHitlEndpoint:
         agent = await GateHelpers.import_root_gated_agent(client, headers)
         await configure_llm_credentials(client, headers)
         created = await create_thread(client, headers, agent)
-        pending = await client.get(
-            f"/api/v1/threads/{created.json()['id']}/hitl/pending", headers=headers
-        )
+        pending = await client.get(f"/api/v1/threads/{created.json()['id']}/hitl/pending", headers=headers)
         assert pending.status_code == 200, pending.text
         assert pending.json() == []
 
     async def test_foreign_thread_is_not_readable(self, client, users, parked_subagent):
         """User isolation: another API key sees the thread as not found (404)."""
         thread_id, _ = parked_subagent
-        response = await client.get(
-            f"/api/v1/threads/{thread_id}/hitl/pending", headers=users["b"]["headers"]
-        )
+        response = await client.get(f"/api/v1/threads/{thread_id}/hitl/pending", headers=users["b"]["headers"])
         assert response.status_code == 404, response.text

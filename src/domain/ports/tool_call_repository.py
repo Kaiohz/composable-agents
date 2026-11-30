@@ -82,12 +82,3 @@ class ToolCallRepository(ABC):
     async def get(self, thread_id: str, tool_call_id: str) -> ToolCall | None:
         """Fetch one tool call row, or None when unknown to this thread."""
         ...
-
-    @abstractmethod
-    async def pending_count(self, thread_id: str, tool_call_ids: list[str]) -> int:
-        """How many of the given ids are CURRENTLY pending.
-
-        Zero-rowcount ids are the concurrent-resume guard: a decided gate
-        claims its row, so a second resume sees 0 here.
-        """
-        ...

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from src.infrastructure.database.models.base import Base
 
 if TYPE_CHECKING:
-    from src.infrastructure.database.models.thread import ThreadModel
+    pass
 
 
 class ToolCallModel(Base):

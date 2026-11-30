@@ -35,9 +35,7 @@ class ReasoningAwareChatOpenAI(ChatOpenAI):
         default_chunk_class: type,
         base_generation_info: dict | None,
     ) -> ChatGenerationChunk | None:
-        generation = super()._convert_chunk_to_generation_chunk(
-            chunk, default_chunk_class, base_generation_info
-        )
+        generation = super()._convert_chunk_to_generation_chunk(chunk, default_chunk_class, base_generation_info)
         if generation is None:
             return None
         choices = chunk.get("choices") or []
@@ -49,7 +47,5 @@ class ReasoningAwareChatOpenAI(ChatOpenAI):
                 **(message.additional_kwargs or {}),
                 REASONING_CONTENT_KEY: reasoning,
             }
-            return ChatGenerationChunk(
-                message=message, generation_info=generation.generation_info
-            )
+            return ChatGenerationChunk(message=message, generation_info=generation.generation_info)
         return generation

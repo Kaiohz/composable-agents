@@ -6,10 +6,9 @@ the interrupt action_requests, tool results). Entry point: the REAL stream
 route.
 """
 
-import json
-
 import pytest
-from tests.behavioral.composable_mcp.conftest import assistant_tool_call, assistant_text
+
+from tests.behavioral.composable_mcp.conftest import assistant_text, assistant_tool_call
 from tests.behavioral.conftest import configure_llm_credentials, create_thread
 from tests.behavioral.tool_calls.conftest import GateHelpers
 
@@ -18,9 +17,7 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 async def _post_stream_and_close(client, headers, thread_id: str) -> list:
     """POST the stream route, consume the SSE body, return the frames."""
-    response = await client.post(
-        f"/api/v1/chat/{thread_id}/stream", headers=headers, json={"message": "run"}
-    )
+    response = await client.post(f"/api/v1/chat/{thread_id}/stream", headers=headers, json={"message": "run"})
     assert response.status_code == 200, response.text
     return response.text.split("\n\n")
 

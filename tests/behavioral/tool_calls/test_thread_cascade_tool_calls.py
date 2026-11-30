@@ -6,10 +6,9 @@ Entry point: the REAL DELETE /threads/{id} route, side effects asserted in the
 REAL testcontainer Postgres.
 """
 
-import asyncio
-
 import pytest
 import pytest_asyncio
+
 from tests.behavioral.composable_mcp.conftest import assistant_text, assistant_tool_call
 from tests.behavioral.conftest import configure_llm_credentials, create_thread
 from tests.behavioral.tool_calls.conftest import GateHelpers
@@ -35,8 +34,9 @@ async def parked_gate_thread(client, users, stub_llm):
 
 
 async def _count_rows(table: str, thread_id: str) -> int:
-    import asyncpg
     import os
+
+    import asyncpg
 
     dsn = os.environ["DATABASE_URL"]
     conn = await asyncpg.connect(dsn)

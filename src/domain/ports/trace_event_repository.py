@@ -112,4 +112,3 @@ class TraceEventRepository(ABC):
             A single-element list, or an empty list when unknown.
         """
         ...
-

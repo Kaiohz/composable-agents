@@ -94,6 +94,7 @@ class AgentRunner(ABC):
                 ``partial_trace`` attribute for the caller to persist.
         """
         ...
+
     # ------------------------------------------------------------------ #
     # Pending gate introspection (feat-hitl-tool-calls)
     # ------------------------------------------------------------------ #
@@ -111,6 +112,7 @@ class AgentRunner(ABC):
             ``None`` when the state is unreadable.
         """
         ...
+
     # ------------------------------------------------------------------ #
     # Deprecated single-decision HITL helpers (kept as concrete passthroughs
     # for backward compatibility). New code should call ``resume_hitl`` with
