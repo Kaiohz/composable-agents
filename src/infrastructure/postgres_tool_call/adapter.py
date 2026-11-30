@@ -22,6 +22,7 @@ from src.domain.entities.tool_call import (
 from src.domain.entities.tool_call import new_hitl_decision_id
 from src.domain.errors.messages import ErrorMessage
 from src.domain.errors.storage import StorageError
+from src.domain.errors.hitl import HitlGateNotPendingError
 from src.domain.ports.tool_call_repository import ToolCallRepository
 from src.domain.services.chat.tool_call_projection import decision_status
 from src.infrastructure.database.models.hitl_decision import HitlDecisionModel
@@ -131,16 +132,29 @@ class PostgresToolCallRepository(ToolCallRepository):
                 now = datetime.now(UTC)
                 for decision in decisions:
                     row_status = decision_status(decision.action)
-                    await session.execute(
-                        update(ToolCallModel)
-                        .where(ToolCallModel.thread_id == thread_id)
-                        .where(ToolCallModel.id == decision.tool_call_id)
-                        .where(ToolCallModel.status == ToolCallStatus.PENDING.value)
-                        .values(
-                            status=row_status.value,
-                            decided_at=now,
+                    # Transactional claim: only a still-pending row transitions
+                    # (RETURNING). A row already claimed by a concurrent resume
+                    # fails the update — its hitl_decisions row is NOT written,
+                    # and the mismatch raises the 409 the caller maps.
+                    claimed = (
+                        await session.execute(
+                            update(ToolCallModel)
+                            .where(ToolCallModel.thread_id == thread_id)
+                            .where(ToolCallModel.id == decision.tool_call_id)
+                            .where(ToolCallModel.status == ToolCallStatus.PENDING.value)
+                            .values(
+                                status=row_status.value,
+                                decided_at=now,
+                            )
+                            .returning(ToolCallModel.id)
                         )
-                    )
+                    ).scalar_one_or_none()
+                    if claimed is None:
+                        raise HitlGateNotPendingError(
+                            ErrorMessage.HITL_GATE_NOT_PENDING.format(
+                                thread_id=thread_id, tool_call_id=decision.tool_call_id
+                            )
+                        )
                     await session.execute(
                         insert(HitlDecisionModel).values(
                             id=new_hitl_decision_id(),

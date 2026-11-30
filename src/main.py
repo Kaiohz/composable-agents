@@ -67,6 +67,7 @@ from src.domain.errors.hitl import (
     InvalidHitlActionError,
     PendingGatesNotFoundError,
 )
+from src.application.use_cases.backfill_tool_calls import backfill_tool_calls_after_upgrade
 from src.domain.errors.llm import LlmNotConfiguredError
 from src.domain.errors.mcp import McpError
 from src.domain.errors.model import ModelInUseError, ModelNotFoundError
@@ -177,6 +178,10 @@ async def lifespan(_app: FastAPI):
         except Exception:
             _scheduler_task = None
             logger.exception(LogMessage.APP_SCHEDULER_START_FAILED)
+        try:
+            await backfill_tool_calls_after_upgrade()
+        except Exception:
+            logger.exception(LogMessage.APP_TOOL_CALLS_BACKFILL_FAILED)
         logger.info(LogMessage.APP_STARTUP_COMPLETE)
         yield
         logger.info(LogMessage.APP_SHUTDOWN_INITIATED)

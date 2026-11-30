@@ -749,6 +749,7 @@ def get_stream_message_use_case() -> StreamMessageUseCase:
         _require_trace_event_repository(),
         attachments=get_chat_attachments_service(),
         cleaner=get_temporary_document_cleaner(),
+        tool_calls=get_tool_call_repository(),
     )
 
 
