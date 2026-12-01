@@ -38,6 +38,9 @@ THINKING_PAYLOAD_CAP = 64_000
 MESSAGE_PROJECTED_THINKING_CHARS = 4_096
 # /history thinking blocks: display-size cap (the collapsed ThinkingBlock).
 HISTORY_THINKING_CAP_CHARS = 8_000
+# /history merged content runs per (turn, source): the SubagentPanel renders
+# the concatenated streamed answer — one merged envelope per run.
+HISTORY_CONTENT_CAP_CHARS = 8_000
 
 
 def slim_trace_events(events: list[TraceEvent]) -> list[TraceEvent]:
@@ -77,22 +80,21 @@ def slim_history_events(events: list[TraceEvent]) -> list[TraceEvent]:
     """
     slimmed: list[TraceEvent] = []
     last_thinking: dict[tuple[str, str | None], int] = {}
+    last_content: dict[tuple[str, str | None], int] = {}
     for event in events:
         if event.type is TraceEventType.THINKING:
             _merge_thinking(slimmed, last_thinking, event, cap=HISTORY_THINKING_CAP_CHARS)
             continue
-        if event.type is TraceEventType.TOOL_RESULT:
-            metadata = dict(event.metadata or {})
-            metadata["trace_stripped"] = True
-            slimmed.append(
-                event.model_copy(
-                    update={"content": None, "metadata": metadata},
-                )
-            )
+        if event.type in (TraceEventType.TOOL_CALL, TraceEventType.TOOL_RESULT):
+            # The tool state lives in the tool_calls table: the grouped UI
+            # reads the per-turn count + the rows (and results lazily) from
+            # the /tool-calls endpoints — the 4 000+ envelopes of a long
+            # orchestration thread are pure projection weight.
             continue
-        if event.type is TraceEventType.CONTENT and not (event.content or "").strip():
-            # Empty streaming markers: no information, pure envelope weight
-            # (~5 600 rows on long threads).
+        if event.type is TraceEventType.CONTENT:
+            if not (event.content or "").strip():
+                continue
+            _merge_thinking(slimmed, last_content, event, cap=HISTORY_CONTENT_CAP_CHARS)
             continue
         slimmed.append(event)
     return slimmed
