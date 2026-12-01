@@ -261,7 +261,7 @@ class PostgresTraceEventRepository(TraceEventRepository):
                     select(TraceEventModel)
                     .filter(
                         TraceEventModel.thread_id == thread_id,
-                        TraceEventModel.type.not_in_(
+                        TraceEventModel.type.not_in(
                             [TraceEventType.TOOL_CALL.value, TraceEventType.TOOL_RESULT.value]
                         ),
                     )
