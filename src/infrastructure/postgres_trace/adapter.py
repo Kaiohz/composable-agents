@@ -252,7 +252,7 @@ class PostgresTraceEventRepository(TraceEventRepository):
         thread_id: str,
         turn_limit: int = 20,
         before_ts=None,
-    ) -> tuple[list[TraceEvent], bool]:
+    ) -> tuple[list[TraceEvent], bool, dict[str, int]]:
         """The turn-limited, SQL-aggregated /history projection input (LAZY).
 
         Only the ``turn_limit`` most recent turns are touched, and the
@@ -290,7 +290,7 @@ class PostgresTraceEventRepository(TraceEventRepository):
                 has_older = len(turn_rows) > turn_limit
                 turn_ids = [row.turn_id for row in turn_rows[:turn_limit]]
                 if not turn_ids:
-                    return [], has_older
+                    return [], has_older, {}
 
                 events: list[TraceEvent] = []
                 # 2. Messages: full rows.
@@ -349,8 +349,22 @@ class PostgresTraceEventRepository(TraceEventRepository):
                             user_id="",
                         )
                     )
+                # 5. The Tools(N) badge: SQL COUNT per turn (no hydration).
+                count_sql = text(
+                    """
+                    SELECT turn_id, COUNT(*) AS c
+                    FROM trace_events
+                    WHERE thread_id = :tid AND turn_id IN :tids
+                          AND type = 'tool_call'
+                    GROUP BY turn_id
+                    """
+                ).bindparams(bindparam("tids", expanding=True), bindparam("tid"))
+                tool_counts = {
+                    row["turn_id"]: int(row["c"])
+                    for row in (await session.execute(count_sql, {"tid": thread_id, "tids": turn_ids})).mappings()
+                }
                 events.sort(key=lambda e: (e.timestamp, e.sequence))
-                return events, has_older
+                return events, has_older, tool_counts
             except SQLAlchemyError as e:
                 raise StorageError(ErrorMessage.TRACE_FAILED_LIST.format(thread_id=thread_id, error=e)) from e
 

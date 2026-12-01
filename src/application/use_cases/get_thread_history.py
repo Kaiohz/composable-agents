@@ -55,7 +55,7 @@ class GetThreadHistoryUseCase:
         """
         thread = await self._threads.get(thread_id)
         bounded = max(1, min(turn_limit, MAX_TURN_LIMIT))
-        trace_events, has_older = await self._trace_repo.list_history_events(
+        trace_events, has_older, tool_counts = await self._trace_repo.list_history_events(
             thread_id, turn_limit=bounded, before_ts=before_ts
         )
         trace_events = slim_history_events([cap_message_payload_thinking(ev) for ev in trace_events])

@@ -54,7 +54,7 @@ class TraceEventRepository(ABC):
         thread_id: str,
         turn_limit: int = 20,
         before_ts=None,
-    ) -> tuple[list[TraceEvent], bool]:
+    ) -> tuple[list[TraceEvent], bool, dict[str, int]]:
         """The turn-limited /history projection input (LAZY loads).
 
         Loads ONLY the ``turn_limit`` most recent turns of the thread; the
@@ -69,7 +69,8 @@ class TraceEventRepository(ABC):
                 pagination cursor.
 
         Returns:
-            ``(events, has_older)`` — the projection input ordered by
-            timestamp + sequence.
+            ``(events, has_older, tool_counts)`` — the projection ordered by
+            timestamp + sequence; ``tool_counts`` maps turn_id -> announced
+            TOOL_CALL count (SQL COUNT — the envelopes are never hydrated).
         """
         ...
