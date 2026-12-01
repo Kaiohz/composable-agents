@@ -206,6 +206,11 @@ class LogMessage(StrEnum):
     CHAT_HITL_RECEIVED = "[thread=%s][agent=%s] HITL action=%s tool_call_id=%s"
     CHAT_HITL_COMPLETE = "[thread=%s][agent=%s] HITL elapsed=%.2fs, status=%s"
     CHAT_TOOL_CALL_PROJECTION_FAILED = "Tool call lifecycle projection failed for thread %s (continuing)"
+    CHAT_TOOL_CALL_PARK_UNPROJECTED = (
+        "Thread %s parked awaiting_hitl but NO gate was projected — decisions "
+        "will fall back to the parked message ids (check the interrupt state "
+        "and the trace derivation)"
+    )
     CHAT_TOOL_CALL_DECIDE_FAILED = "Tool call decision recording failed for thread %s (continuing)"
     CHAT_TOOL_CALL_VALIDATION_FAILED = "Pending-gate contract validation failed for thread %s (continuing)"
     CHAT_STREAM_LIFECYCLE_PROJECT_FAILED = "Stream lifecycle projection failed for thread %s (continuing)"

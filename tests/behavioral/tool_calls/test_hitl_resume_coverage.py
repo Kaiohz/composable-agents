@@ -6,8 +6,15 @@ Acceptance criteria AC2 / AC3 / AC6 (spec R3):
 - a complete resume updates the tool_calls rows + records hitl_decisions;
 - a second resume after BOTH gates were decided is a 409 conflict.
 Entry point: the REAL chat chain (POST /chat with decisions).
+
+The TestDecisionBeforeResume group adds AC4/AC5: the decision settles BEFORE
+the resumed turn runs (audit rows survive a failing resume; a replay is a
+conflict).
 """
 
+import os
+
+import asyncpg
 import pytest
 import pytest_asyncio
 
@@ -139,3 +146,107 @@ class TestResumeConflict:
         assert second.status_code == 409, (second.status_code, second.text)
         text = str(second.json())
         assert "pending" in text.lower(), text
+
+
+async def _fetch_hitl_decisions(thread_id: str) -> list[asyncpg.Record]:
+    """Read the hitl_decisions audit rows for a thread (testcontainer DB)."""
+    import asyncpg
+
+    dsn = os.environ["DATABASE_URL"]
+    conn = await asyncpg.connect(dsn)
+    try:
+        return await conn.fetch(
+            "SELECT tool_call_id, action, source FROM hitl_decisions WHERE thread_id::text = $1",
+            thread_id,
+        )
+    finally:
+        await conn.close()
+
+
+class TestDecisionBeforeResume:
+    """AC4/AC5 — the owner's decision settles BEFORE the resumed turn runs.
+
+    The projection can drift DURING a long resume (a concurrent surface upserts
+    results mid-flight): deciding AFTER the resume then fails its pending-row
+    claim and rolls the whole audit transaction back — the production audit
+    gap (thread 0ee0561a, 2026-12-01). Deciding right after validation closes
+    the window: the claim runs while the rows are still pending, the audit row
+    is committed, and a replay is a 409 even when the resume itself failed.
+    """
+
+    async def test_failed_resume_still_records_the_owner_decision(self, client, users, stub_llm, parked_root_gate):
+        """AC4 — the resume fails mid-way (LLM 502): the decision row is
+        already settled in tool_calls + hitl_decisions."""
+        headers = users["a"]["headers"]
+        thread_id, call_id = parked_root_gate
+        stub_llm.reset(mode="fail")
+        response = await client.post(
+            f"/api/v1/chat/{thread_id}",
+            headers=headers,
+            json={"decisions": [{"tool_call_id": call_id, "action": "approve", "reason": "owner OK"}]},
+        )
+        assert response.status_code == 502, (response.status_code, response.text)
+
+        decisions = await _fetch_hitl_decisions(thread_id)
+        assert len(decisions) == 1, f"the decision audit row must exist: {decisions}"
+        assert decisions[0]["tool_call_id"] == call_id
+        assert decisions[0]["action"] == "approve"
+        assert decisions[0]["source"] == "chat"
+
+        calls = await client.get(f"/api/v1/threads/{thread_id}/tool-calls", headers=headers)
+        assert calls.status_code == 200, calls.text
+        row = next((r for r in calls.json() if (r.get("tool_call_id") or r.get("id")) == call_id), None)
+        assert row is not None, calls.json()
+        # approved before the resume, then executed by it (the tool ran before
+        # the next LLM call failed) — either state proves the settle won.
+        assert row.get("status") in ("approved", "completed"), row
+        assert row.get("decided_at"), row
+
+    async def test_replay_after_failed_resume_is_conflict(self, client, users, stub_llm, parked_root_gate):
+        """AC5 — a decision claimed its row BEFORE the failing resume: the
+        replay is a 409, not a second resume attempt."""
+        headers = users["a"]["headers"]
+        thread_id, call_id = parked_root_gate
+        stub_llm.reset(mode="fail")
+        first = await client.post(
+            f"/api/v1/chat/{thread_id}",
+            headers=headers,
+            json={"decisions": [{"tool_call_id": call_id, "action": "approve"}]},
+        )
+        assert first.status_code == 502, first.text
+
+        stub_llm.reset(mode="normal")
+        second = await client.post(
+            f"/api/v1/chat/{thread_id}",
+            headers=headers,
+            json={"decisions": [{"tool_call_id": call_id, "action": "approve"}]},
+        )
+        assert second.status_code == 409, (second.status_code, second.text)
+        text = str(second.json())
+        assert "pending" in text.lower(), text
+
+    async def test_legacy_park_without_projection_rows_still_resumes(self, client, users, stub_llm, parked_root_gate):
+        """Legacy parks (park predates the tool_calls rows — a failed startup
+        backfill leaves EXACTLY this state) skip the projection settle: the
+        runner keeps its own interrupt pairing and the decision still resumes.
+        The pre-resume settle must NOT turn a legacy park into a 409."""
+        headers = users["a"]["headers"]
+        thread_id, call_id = parked_root_gate
+        stub_llm.script(assistant_text("Executed after settle."))
+
+        import asyncpg
+
+        conn = await asyncpg.connect(os.environ["DATABASE_URL"])
+        try:
+            await conn.execute("DELETE FROM hitl_decisions WHERE thread_id::text = $1", thread_id)
+            await conn.execute("DELETE FROM tool_calls WHERE thread_id::text = $1", thread_id)
+        finally:
+            await conn.close()
+
+        response = await client.post(
+            f"/api/v1/chat/{thread_id}",
+            headers=headers,
+            json={"decisions": [{"tool_call_id": call_id, "action": "approve"}]},
+        )
+        assert response.status_code == 200, (response.status_code, response.text)
+        assert response.json().get("status") == "completed", response.json()
