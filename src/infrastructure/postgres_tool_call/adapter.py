@@ -7,7 +7,7 @@ plumbing follow :mod:`src.infrastructure.postgres_trace.adapter`.
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -105,6 +105,16 @@ class PostgresToolCallRepository(ToolCallRepository):
                 await session.commit()
             except SQLAlchemyError as e:
                 raise StorageError(ErrorMessage.TOOL_CALLS_FAILED_SYNC.format(thread_id=thread_id, error=e)) from e
+
+    async def has_any(self, thread_id: str) -> bool:
+        async with AsyncSession(self._engine, expire_on_commit=False) as session:
+            try:
+                stmt = (
+                    select(func.count()).select_from(ToolCallModel).where(ToolCallModel.thread_id == thread_id).limit(1)
+                )
+                return int((await session.execute(stmt)).scalar_one()) > 0
+            except SQLAlchemyError as e:
+                raise StorageError(ErrorMessage.TOOL_CALLS_FAILED_LIST.format(thread_id=thread_id, error=e)) from e
 
     async def pending(self, thread_id: str) -> list[ToolCall]:
         async with AsyncSession(self._engine, expire_on_commit=False) as session:

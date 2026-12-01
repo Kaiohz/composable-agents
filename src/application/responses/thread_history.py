@@ -4,6 +4,8 @@ Groups TraceEvents by turn, with the reconstructed HUMAN/AI Messages and the
 list of intermediate trace events (THINKING, CONTENT, TOOL_CALL, …).
 """
 
+from datetime import datetime
+
 from pydantic import BaseModel
 
 from src.domain.entities.message import Message
@@ -77,12 +79,17 @@ def project_turn(
 
 
 class ThreadHistory(BaseModel):
-    """Full history of a thread grouped by turn.
+    """Turn-limited history of a thread grouped by turn (lazy contract).
 
     Attributes:
         thread: The parent Thread.
-        turns: List of Turns, one per turn_id.
+        turns: The projected turns — the MOST RECENT page (ordered old→new).
+        has_older: True when older turns remain (load-older cursor).
+        oldest_ts: The oldest projected turn's timestamp (the cursor for the
+            next page).
     """
 
     thread: Thread
     turns: list[Turn]
+    has_older: bool = False
+    oldest_ts: datetime | None = None

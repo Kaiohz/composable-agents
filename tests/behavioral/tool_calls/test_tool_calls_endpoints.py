@@ -171,3 +171,65 @@ class TestToolCallLegacyResultFallback:
         )
         assert detail.status_code == 200, detail.text
         assert detail.json().get("result"), detail.json()
+
+
+class TestToolCallLegacyTurnFallback:
+    """Turns predating the tool_calls projection carry their calls in the
+    trace ONLY: the drill-down list and its detail click must both resolve
+    through lazy trace reads (never a 404 / empty drill-down)."""
+
+    @pytest_asyncio.fixture
+    async def legacy_turn(self, completed_run) -> _RunContext:
+        """Delete the tool_calls rows of a completed run: its turn now reads
+        as a legacy one (history predating the projection)."""
+        import os
+
+        import asyncpg
+
+        ctx = completed_run
+        listing = await ctx.client.get(f"/api/v1/threads/{ctx.thread_id}/tool-calls", headers=ctx.headers)
+        rows = listing.json()
+        assert rows, listing.json()
+        ctx.turn_id = rows[0]["turn_id"]
+        ctx.call_id = rows[0]["tool_call_id"] if "tool_call_id" in rows[0] else rows[0]["id"]
+        conn = await asyncpg.connect(os.environ["DATABASE_URL"])
+        try:
+            await conn.execute("DELETE FROM tool_calls WHERE thread_id::text = $1", ctx.thread_id)
+        finally:
+            await conn.close()
+        return ctx
+
+    async def test_turn_scoped_list_derives_rows_from_trace(self, legacy_turn):
+        ctx = legacy_turn
+        response = await ctx.client.get(
+            f"/api/v1/threads/{ctx.thread_id}/tool-calls",
+            headers=ctx.headers,
+            params={"turn_id": ctx.turn_id},
+        )
+        assert response.status_code == 200, response.text
+        rows = response.json()
+        assert rows, "the legacy turn must expose its calls through the trace fallback"
+        row = next(r for r in rows if r["name"] == "dangerous_action")
+        assert row["status"] == "completed"
+        assert row["args"] == {"target": "beta"}, row
+        assert row["result_summary"], row
+
+    async def test_detail_click_on_legacy_call_returns_full_result(self, legacy_turn):
+        ctx = legacy_turn
+        detail = await ctx.client.get(
+            f"/api/v1/threads/{ctx.thread_id}/tool-calls/{ctx.call_id}",
+            headers=ctx.headers,
+            params={"include_result": "true"},
+        )
+        assert detail.status_code == 200, detail.text
+        body = detail.json()
+        assert body.get("result"), f"the legacy detail must carry the full result: {body}"
+        assert body.get("name") == "dangerous_action", body
+
+    async def test_unknown_legacy_call_id_still_404(self, legacy_turn):
+        ctx = legacy_turn
+        response = await ctx.client.get(
+            f"/api/v1/threads/{ctx.thread_id}/tool-calls/call_does_not_exist",
+            headers=ctx.headers,
+        )
+        assert response.status_code == 404, response.text

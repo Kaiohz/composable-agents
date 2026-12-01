@@ -694,7 +694,7 @@ def get_tool_call_repository() -> ToolCallRepository:
 
 def get_list_tool_calls_use_case() -> ListToolCallsUseCase:
     """Provide a ListToolCallsUseCase instance."""
-    return ListToolCallsUseCase(get_tool_call_repository())
+    return ListToolCallsUseCase(get_tool_call_repository(), get_trace_event_repository())
 
 
 def get_list_pending_hitl_use_case() -> ListPendingHitlUseCase:

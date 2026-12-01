@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
@@ -154,15 +155,15 @@ async def get_tool_call(
 async def get_thread_history(
     thread_id: str,
     use_case: Annotated[GetThreadHistoryUseCase, Depends(get_get_thread_history_use_case)],
+    turn_limit: int = 20,
+    before: str | None = None,
 ) -> ThreadHistory:
-    """Return the full history of a thread grouped by turn.
+    """Return the thread's recent history grouped by turn (LAZY read).
 
-    Args:
-        thread_id: Conversation thread identifier.
-        use_case: GetThreadHistoryUseCase wired at startup.
-
-    Returns:
-        A :class:`ThreadHistory` containing the thread and its turns.
+    Only the ``turn_limit`` most recent turns (default 20, max 50); the
+    streaming fragments are aggregated SQL-side; ``has_older``/``oldest_ts``
+    drive the client's load-older pagination (``before= oldest_ts``).
     """
     logger.info(LogMessage.THREAD_GETTING, thread_id)
-    return await use_case.execute(thread_id)
+    before_ts = datetime.fromisoformat(before) if before else None
+    return await use_case.execute(thread_id, turn_limit=turn_limit, before_ts=before_ts)

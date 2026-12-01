@@ -11,7 +11,7 @@ calls — the root cause of the 2026-11-30 "mismatch" incident).
 
 import json
 
-from src.domain.entities.tool_call import PendingGate, ToolCallStatus, ToolResultRef
+from src.domain.entities.tool_call import PendingGate, ToolCall, ToolCallStatus, ToolResultRef
 from src.domain.entities.trace_event import TraceEvent, TraceEventType
 
 # Light summaries only: the full payload stays in the trace row.
@@ -140,3 +140,42 @@ def decision_status(action: str) -> ToolCallStatus:
         "edit": ToolCallStatus.EDITED,
     }
     return mapping[action]
+
+
+def derive_recorded_calls(trace_events: list[TraceEvent]) -> list[ToolCall]:
+    """The recorded calls of a turn as row-like projections (trace fallback).
+
+    Legacy turns predate the ``tool_calls`` table: the turn's TOOL_CALL
+    events plus their TOOL_RESULT counterpart (``metadata.tool_call_id``
+    match) rebuild the light rows exactly. Calls WITHOUT a counterpart are
+    projected completed: in recorded history a missing result is the
+    ungated wrapper call (``task``) or a legacy miss — the authoritative
+    pending-gate surface is ``/hitl/pending``, never the drill-down.
+    """
+    results = {r.tool_call_id: r for r in derive_tool_results(trace_events)}
+    calls: list[ToolCall] = []
+    for event in trace_events:
+        if event.type is not TraceEventType.TOOL_CALL:
+            continue
+        tool_call_id = (event.metadata or {}).get("tool_call_id") or event.id
+        try:
+            args: dict | None = json.loads(event.content) if event.content else None
+        except (TypeError, ValueError):
+            args = None
+        outcome = results.get(tool_call_id)
+        calls.append(
+            ToolCall(
+                id=tool_call_id,
+                thread_id=event.thread_id,
+                turn_id=event.turn_id,
+                name=event.name or "unknown",
+                args=args,
+                status=ToolCallStatus.FAILED if outcome and outcome.failed else ToolCallStatus.COMPLETED,
+                source=event.source,
+                result_summary=outcome.result_summary if outcome else None,
+                result_event_id=outcome.result_event_id if outcome else None,
+                error=outcome.error if outcome else None,
+                created_at=event.timestamp,
+            )
+        )
+    return calls

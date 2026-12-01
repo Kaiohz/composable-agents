@@ -34,6 +34,15 @@ class ToolCallRepository(ABC):
         ...
 
     @abstractmethod
+    async def has_any(self, thread_id: str) -> bool:
+        """True when the thread carries AT LEAST ONE tool_calls row.
+
+        Distinguishes 'genuinely decided' (rows exist, none pending → a
+        replay resume is a conflict) from 'legacy park' (the checkpoint
+        predates the projection — the runner keeps its own pairing)."""
+        ...
+
+    @abstractmethod
     async def pending(self, thread_id: str) -> list[ToolCall]:
         """List the pending gates of a thread (status=pending), park order."""
         ...

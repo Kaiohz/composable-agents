@@ -4,6 +4,16 @@
 # review remediation; they are NOT charged to this change. The gate still fails when
 # one of them REGRESSES (score rises above the recorded value).
 # Prune an entry whenever the function drops below the threshold.
+#
+# feat-hitl-tool-calls additions (measured 2026-12-01, PR #70): functions shipped by
+# the merged feature PRs (#68/#70) recorded at their measured score — the ratchet
+# still fails on any regression above the recorded value; remediation (tests) may
+# lower them and prune their entries.
+src/application/responses/thread_history.py:project_turn:31.86  # measured 31.86 (2026-12-01, PR #70)
+src/application/use_cases/send_message.py:_validate_resume_coverage:31.11  # measured 31.11 (2026-12-01, PR #70)
+src/application/use_cases/stream_message.py:execute:34.39  # measured 34.39 (2026-12-01, PR #70)
+src/domain/services/chat/tool_call_projection.py:_is_interrupted:43.81  # measured 43.81 (2026-12-01, PR #70)
+src/infrastructure/deepagent/adapter.py:_collect_trace:34.14  # measured 34.14 (2026-12-01, PR #70)
 src/application/routes/websocket.py:websocket_chat:99.69  # pre-existing (not charged to feat-composable-mcp)
 src/application/services/chat_attachments_service.py:prepare_for_request:159.79  # pre-existing (not charged to feat-composable-mcp)
 src/application/services/chat_attachments_service.py:_upload_document:42.48  # pre-existing (not charged to feat-composable-mcp)

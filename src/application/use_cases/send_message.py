@@ -290,11 +290,12 @@ class SendMessageUseCase:
             logger.exception(LogMessage.CHAT_TOOL_CALL_VALIDATION_FAILED, thread_id)
             return
         if not pending:
-            # The thread carries no pending gate rows: either every gate is
-            # already decided (concurrent resume / replay → 409) or the park
-            # predates the projection (backfilled at deployment → rare).
-            raise PendingGatesNotFoundError(ErrorMessage.HITL_GATES_NOT_PENDING.format(thread_id=thread_id))
-        if not pending:
+            # No PENDING rows: either every gate is already decided (rows
+            # exist → a replay resume is a conflict) or the park predates
+            # the projection (legacy checkpoint → the runner keeps its own
+            # pairing; a failed backfill must not deadlock the owner).
+            if await self._tool_calls.has_any(thread_id):
+                raise PendingGatesNotFoundError(ErrorMessage.HITL_GATES_NOT_PENDING.format(thread_id=thread_id))
             return
         pending_ids = [gate.id for gate in pending]
         provided_ids = [decision.tool_call_id for decision in decisions]
