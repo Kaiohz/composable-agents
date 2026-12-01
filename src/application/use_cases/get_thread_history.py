@@ -13,7 +13,10 @@ from src.domain.entities.message import Message
 from src.domain.entities.trace_event import TraceEvent, TraceEventType
 from src.domain.ports.thread_repository import ThreadRepository
 from src.domain.ports.trace_event_repository import TraceEventRepository
-from src.domain.services.trace.slimming import slim_history_events
+from src.domain.services.trace.slimming import (
+    cap_message_payload_thinking,
+    slim_history_events,
+)
 
 
 def project_turn(turn_id: str, events: list[TraceEvent]) -> Turn:
@@ -69,7 +72,9 @@ class GetThreadHistoryUseCase:
             ThreadNotFoundError: If the thread does not exist.
         """
         thread = await self._threads.get(thread_id)
-        trace_events = slim_history_events(await self._trace_repo.list_by_thread(thread_id))
+        trace_events = slim_history_events(
+            [cap_message_payload_thinking(ev) for ev in await self._trace_repo.list_by_thread(thread_id)]
+        )
 
         # Sort by timestamp first (chronological), then by sequence within a turn.
         # turn_id is a UUID v4 (random), so sorting by turn_id would NOT preserve
