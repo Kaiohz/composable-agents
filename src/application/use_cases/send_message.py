@@ -49,6 +49,7 @@ from src.domain.ports.thread_repository import ThreadRepository
 from src.domain.ports.tool_call_repository import ToolCallRepository
 from src.domain.ports.trace_event_repository import TraceEventRepository
 from src.domain.services.chat.hitl_ban import banned_tools_since_last_human_message
+from src.domain.services.chat.hitl_coverage import uncovered_gate_ids, unmatched_gate_ids
 from src.domain.services.chat.tool_call_projection import (
     align_pending_gates,
     derive_pending_gates,
@@ -309,12 +310,12 @@ class SendMessageUseCase:
             return None
         pending_ids = [gate.id for gate in pending]
         provided_ids = [decision.tool_call_id for decision in decisions]
-        unknown = [gate_id for gate_id in provided_ids if gate_id not in pending_ids]
+        unknown = unmatched_gate_ids(pending_ids, provided_ids)
         if unknown:
             raise HitlGateNotPendingError(
                 ErrorMessage.HITL_GATE_NOT_PENDING.format(thread_id=thread_id, tool_call_id=unknown[0])
             )
-        missing = [gate_id for gate_id in pending_ids if gate_id not in provided_ids]
+        missing = uncovered_gate_ids(pending_ids, provided_ids)
         if missing:
             raise HitlCoverageError(
                 ErrorMessage.HITL_COVERAGE.format(
