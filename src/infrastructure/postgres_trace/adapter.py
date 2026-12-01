@@ -247,6 +247,24 @@ class PostgresTraceEventRepository(TraceEventRepository):
             except SQLAlchemyError as e:
                 raise StorageError(ErrorMessage.TRACE_FAILED_LIST.format(thread_id=thread_id, error=e)) from e
 
+    async def list_tool_call_envelopes(self, thread_id: str, tool_call_id: str) -> list[TraceEvent]:
+        """The TOOL_CALL + TOOL_RESULT events of ONE tool call (LAZY read)."""
+        async with AsyncSession(self._engine, expire_on_commit=False) as session:
+            try:
+                await self._assert_thread_exists(session, thread_id)
+                result = await session.execute(
+                    select(TraceEventModel)
+                    .where(
+                        TraceEventModel.thread_id == thread_id,
+                        TraceEventModel.type.in_([TraceEventType.TOOL_CALL.value, TraceEventType.TOOL_RESULT.value]),
+                        TraceEventModel.event_metadata["tool_call_id"].as_string() == tool_call_id,
+                    )
+                    .order_by(TraceEventModel.timestamp, TraceEventModel.sequence)
+                )
+                return [_model_to_event(m) for m in result.scalars().all()]
+            except SQLAlchemyError as e:
+                raise StorageError(ErrorMessage.TRACE_FAILED_LIST.format(thread_id=thread_id, error=e)) from e
+
     async def list_history_events(
         self,
         thread_id: str,

@@ -49,6 +49,16 @@ class TraceEventRepository(ABC):
         ...
 
     @abstractmethod
+    async def list_tool_call_envelopes(self, thread_id: str, tool_call_id: str) -> list[TraceEvent]:
+        """The TOOL_CALL + TOOL_RESULT events of ONE tool call (LAZY).
+
+        A targeted keyset read (metadata ``tool_call_id``), never a full
+        trace hydration: the drill-down detail path of turns that predate
+        the ``tool_calls`` projection.
+        """
+        ...
+
+    @abstractmethod
     async def list_history_events(
         self,
         thread_id: str,
