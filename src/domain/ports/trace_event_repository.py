@@ -112,3 +112,21 @@ class TraceEventRepository(ABC):
             A single-element list, or an empty list when unknown.
         """
         ...
+
+    @abstractmethod
+    async def list_history_events(self, thread_id: str) -> list[TraceEvent]:
+        """The /history projection input: NON-tool events only.
+
+        The TOOL_CALL/TOOL_RESULT envelopes are excluded AT THE QUERY (their
+        hydration transferred ~20 MB of payloads before the projection
+        discarded them — the /history read took 43 s). The grouped UI reads
+        their runtime state from the tool_calls rows instead.
+
+        Args:
+            thread_id: Parent thread id.
+
+        Returns:
+            The remaining events (messages, thinking, content, hitl
+            decisions), ordered by timestamp + sequence.
+        """
+        ...
