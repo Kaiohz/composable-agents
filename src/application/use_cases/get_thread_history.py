@@ -13,6 +13,7 @@ from src.domain.entities.message import Message
 from src.domain.entities.trace_event import TraceEvent, TraceEventType
 from src.domain.ports.thread_repository import ThreadRepository
 from src.domain.ports.trace_event_repository import TraceEventRepository
+from src.domain.services.trace.slimming import slim_trace_events
 
 
 def project_turn(turn_id: str, events: list[TraceEvent]) -> Turn:
@@ -51,6 +52,13 @@ class GetThreadHistoryUseCase:
     async def execute(self, thread_id: str) -> ThreadHistory:
         """Return the thread history grouped by turn.
 
+        The raw trace runs through the SAME storage-slimming transformation as
+        persistence (thinking fragments aggregated per block, tool results
+        capped): legacy rows persisted before the slimming deploy keep
+        fragment-per-chunk THINKING events — without the read-side transform
+        a long thread's history serialized 305 MB (the /threads projection is
+        capped separately).
+
         Args:
             thread_id: The conversation thread identifier.
 
@@ -61,7 +69,7 @@ class GetThreadHistoryUseCase:
             ThreadNotFoundError: If the thread does not exist.
         """
         thread = await self._threads.get(thread_id)
-        trace_events = await self._trace_repo.list_by_thread(thread_id)
+        trace_events = slim_trace_events(await self._trace_repo.list_by_thread(thread_id))
 
         # Sort by timestamp first (chronological), then by sequence within a turn.
         # turn_id is a UUID v4 (random), so sorting by turn_id would NOT preserve
