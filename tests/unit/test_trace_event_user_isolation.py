@@ -14,6 +14,10 @@ from src.domain.entities.trace_event import TraceEvent, TraceEventType
 from src.domain.errors.thread import ThreadNotFoundError
 from src.infrastructure.database.rls_context import current_user_id
 
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
 
 def _make_event(
     thread_id: str, turn_id: str, type_: TraceEventType, *, content: str | None = None, sequence: int = 0

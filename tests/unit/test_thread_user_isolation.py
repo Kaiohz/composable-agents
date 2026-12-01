@@ -11,7 +11,7 @@ The repository reads the ``current_user_id`` contextvar and:
 * On **delete** — filters by ``user_id`` when the contextvar is set; deleting
   another user's thread raises :class:`ThreadNotFoundError`.
 
-Uses the shared ``db_engine`` + ``thread_repo`` fixtures (real SQLite).
+Uses the shared ``db_engine`` + ``thread_repo`` fixtures (real PostgreSQL).
 """
 
 import pytest
@@ -19,6 +19,10 @@ import pytest
 from src.domain.entities.thread import Thread
 from src.domain.errors.thread import ThreadNotFoundError
 from src.infrastructure.database.rls_context import current_user_id
+
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
 class TestThreadUserIsolation:

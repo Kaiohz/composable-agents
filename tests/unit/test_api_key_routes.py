@@ -28,6 +28,11 @@ from src.infrastructure.postgres_api_key.adapter import PostgresApiKeyRepository
 _USER_ID = "user-test-123"
 
 
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
 def _build_app(repo: PostgresApiKeyRepository, *, user_id: str | None = _USER_ID) -> FastAPI:
     """Build a minimal FastAPI app with the api_keys router wired to a real repo.
 

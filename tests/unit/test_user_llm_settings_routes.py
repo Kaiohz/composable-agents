@@ -31,6 +31,11 @@ _USER_ID = "user-test-123"
 _TEST_KEY = "Yr5R5-6lRUaxEwZWVysIaFs5POHcLps2OZViwWAscaU="
 
 
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
 def _build_app(
     repo: PostgresUserLlmSettingsRepository, crypto: FernetCrypto, *, user_id: str | None = _USER_ID
 ) -> FastAPI:

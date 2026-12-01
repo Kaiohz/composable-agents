@@ -1,7 +1,7 @@
 """Tests for thread management use cases.
 
 Uses real internal components:
-- PostgresThreadRepository (via shared thread_repo fixture, in-memory SQLite)
+- PostgresThreadRepository (via shared thread_repo fixture, testcontainer PostgreSQL)
 - YamlAgentConfigLoader (via shared yaml_loader fixture)
 - PersistentAgentRegistry built from real yaml_loader + shared external mocks
 
@@ -25,6 +25,11 @@ from src.domain.errors.thread import ThreadNotFoundError
 from src.infrastructure.persistent_registry.adapter import PersistentAgentRegistry
 
 VALID_YAML = 'name: test-agent\nmodel: test-model\nsystem_prompt: "Test."\ntools: []\ndebug: false\n'
+
+
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
 class TestCreateThreadUseCase:

@@ -1,7 +1,7 @@
 """Tests for the user-LLM-settings use cases.
 
 Uses the real :class:`PostgresUserLlmSettingsRepository` (via the shared
-in-memory SQLite ``db_engine`` fixture) and a real :class:`FernetCrypto` with a
+testcontainer PostgreSQL ``db_engine`` fixture) and a real :class:`FernetCrypto` with a
 fixed test key. No internal component is mocked.
 """
 
@@ -29,6 +29,11 @@ from src.infrastructure.postgres_user_llm.adapter import PostgresUserLlmSettings
 _USER_A = "user-aaa"
 _USER_B = "user-bbb"
 _TEST_KEY = "Yr5R5-6lRUaxEwZWVysIaFs5POHcLps2OZViwWAscaU="
+
+
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
 @pytest.fixture

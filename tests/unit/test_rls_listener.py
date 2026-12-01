@@ -1,31 +1,29 @@
 """Tests for the SQLAlchemy ``before_cursor_execute`` RLS event listener.
 
 The listener is registered on the engine's sync engine in
-:func:`src.dependencies.init_persistence` and on the test ``db_engine`` fixture
-via :func:`src.infrastructure.database.rls_listener.register_rls_listener`.
+:func:`src.dependencies.init_persistence` and on the test engine via
+:func:`src.infrastructure.database.rls_listener.register_rls_listener`.
 
-Behaviour:
+Behaviour (verified against the REAL dialect the app ships with):
 
-* On **SQLite** (tests) the listener MUST be a no-op (``SET LOCAL`` is a
-  Postgres-only statement) — it must not raise.
-* On **PostgreSQL** it emits ``SELECT set_config('app.user_id', $1, true)``
-  when ``current_user_id`` is set, and ``SET LOCAL row_security = off`` when
-  ``bypass_rls`` is True.
+* On **PostgreSQL** (testcontainers, the only supported test dialect) the
+  GUCs are LIVE: ``SELECT set_config('app.user_id', $1, true)`` when
+  ``current_user_id`` is set and ``SET LOCAL row_security = off`` when
+  ``bypass_rls`` is True — asserted through ``current_setting`` on a real
+  connection.
+* With no contextvar set, nothing is emitted: ``app.user_id`` stays unset.
 * Calling ``cursor.execute`` on the raw DBAPI cursor does NOT re-trigger the
   listener (no infinite recursion).
 
-The SQLite-path tests run a real query through a real in-memory SQLite engine
-with the listener registered. The Postgres-path tests call the listener
-function directly with a mock cursor + mock conn (whose ``dialect.name`` is
-``"postgresql"``) so we can capture the emitted SQL without running it on
-SQLite (whose cursor.execute is read-only and would reject ``SET LOCAL``).
+The PostgreSQL-path tests call the listener function directly with a mock
+(conn, cursor) pair (``conn.dialect.name == "postgresql"``) to capture the
+emitted SQL without running it.
 """
 
 from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.infrastructure.database.rls_context import bypass_rls, current_user_id
 from src.infrastructure.database.rls_listener import (
@@ -33,16 +31,17 @@ from src.infrastructure.database.rls_listener import (
     register_rls_listener,
 )
 
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
 
 @pytest.fixture
-async def sqlite_engine():
-    """Real in-memory SQLite async engine with the RLS listener registered."""
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    register_rls_listener(engine)
-    try:
-        yield engine
-    finally:
-        await engine.dispose()
+def pg_listener_engine(db_engine):
+    """The shared testcontainer PostgreSQL engine with the RLS listener
+    registered (fresh schema — ``db_engine``)."""
+    register_rls_listener(db_engine)
+    return db_engine
 
 
 def _make_postgres_conn_and_cursor() -> tuple[MagicMock, MagicMock]:
@@ -57,38 +56,45 @@ def _make_postgres_conn_and_cursor() -> tuple[MagicMock, MagicMock]:
     return conn, cursor
 
 
-class TestRlsListenerSqlite:
-    """Listener must be a no-op on SQLite (no SET LOCAL emitted)."""
+class TestRlsListenerPostgresReal:
+    """The listener sets LIVE GUCs on the real PostgreSQL dialect."""
 
-    async def test_listener_does_not_raise_on_sqlite_when_user_id_set(self, sqlite_engine):
+    async def test_sets_user_id_guc_when_current_user_id_set(self, pg_listener_engine):
         # Arrange — set the contextvar
         token = current_user_id.set("u1")
         try:
-            # Act — run a real query through the engine
-            async with sqlite_engine.connect() as conn:
+            # Act — run a real query through the engine (one transaction)
+            async with pg_listener_engine.connect() as conn:
                 result = await conn.execute(text("SELECT 1"))
-                # Assert — query succeeds (listener did not raise)
                 assert result.scalar() == 1
+                # Assert — the GUC the RLS policies read is set to the context
+                guc = await conn.execute(text("SELECT current_setting('app.user_id', true)"))
+                assert guc.scalar() == "u1"
         finally:
             current_user_id.reset(token)
 
-    async def test_listener_does_not_raise_on_sqlite_when_bypass_set(self, sqlite_engine):
+    async def test_sets_row_security_off_when_bypass_set(self, pg_listener_engine):
         # Arrange
         token = bypass_rls.set(True)
         try:
-            async with sqlite_engine.connect() as conn:
-                result = await conn.execute(text("SELECT 1"))
-                assert result.scalar() == 1
+            # Act
+            async with pg_listener_engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+                # Assert — bypass emitted SET LOCAL row_security = off
+                guc = await conn.execute(text("SELECT current_setting('row_security')"))
+                assert guc.scalar() == "off"
         finally:
             bypass_rls.reset(token)
 
-    async def test_listener_noop_when_no_contextvar_set(self, sqlite_engine):
+    async def test_nothing_emitted_when_no_contextvar_set(self, pg_listener_engine):
         # Arrange — no contextvar set (default None / False)
         # Act
-        async with sqlite_engine.connect() as conn:
+        async with pg_listener_engine.connect() as conn:
             result = await conn.execute(text("SELECT 1"))
-            # Assert
+            # Assert — query succeeds, and app.user_id stays unset
             assert result.scalar() == 1
+            guc = await conn.execute(text("SELECT current_setting('app.user_id', true)"))
+            assert guc.scalar() is None
 
 
 class TestRlsListenerPostgresEmulation:
@@ -96,7 +102,7 @@ class TestRlsListenerPostgresEmulation:
 
     We call ``_set_rls_guc_before_execute`` directly with a mock (conn, cursor)
     pair whose ``conn.dialect.name`` is ``"postgresql"`` so we can capture the
-    emitted SQL on the mock cursor without running it on SQLite.
+    emitted SQL on the mock cursor (no live execution needed).
     """
 
     async def test_emits_set_user_id_when_current_user_id_set(self):
