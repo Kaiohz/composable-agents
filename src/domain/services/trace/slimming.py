@@ -21,6 +21,10 @@ TOOL_RESULT_CAP_CHARS = 64_000
 # The AI_MESSAGE payload embeds the turn's reasoning — heavier than this and
 # the thread projection (GET /threads/{id}) bloats (153 MB incident driver).
 THINKING_PAYLOAD_CAP = 64_000
+# Read-side projection cap (GET /threads/{id} + threads list): the UI renders
+# historical reasoning from the aggregated THINKING events, the message field
+# is only a fallback — 4 KiB per message keeps 65-message threads < 1 MB.
+MESSAGE_PROJECTED_THINKING_CHARS = 4_096
 
 
 def cap_message_payload_thinking(event: "TraceEvent") -> "TraceEvent":
@@ -38,10 +42,11 @@ def cap_message_payload_thinking(event: "TraceEvent") -> "TraceEvent":
         payload = json.loads(event.content)
     except (TypeError, ValueError):
         return event
+    threshold = MESSAGE_PROJECTED_THINKING_CHARS
     thinking = payload.get("thinking")
-    if not isinstance(thinking, str) or len(thinking) <= THINKING_PAYLOAD_CAP:
+    if not isinstance(thinking, str) or len(thinking) <= threshold:
         return event
-    payload["thinking"] = thinking[:THINKING_PAYLOAD_CAP]
+    payload["thinking"] = thinking[:threshold]
     return event.model_copy(update={"content": json.dumps(payload, ensure_ascii=False)})
 
 
