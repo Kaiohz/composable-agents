@@ -1349,6 +1349,15 @@ deciding an already-decided gate again returns `409` (concurrent resume
 guard). A complete resume moves the rows out of `pending` and records the
 decision in the `hitl_decisions` audit table.
 
+Settlement ordering: the decisions are settled (pending-row claim +
+`hitl_decisions` audit rows) BEFORE the resumed turn executes — the claim runs
+while the rows are still pending, the audit rows survive a resume that fails
+mid-way, and the projection writes the resumed turn fires can never roll the
+settle back. Parks that project NO rows at all (a failed startup backfill —
+a pre-projection checkpoint) skip the settle entirely: the runner keeps its
+own interrupt pairing and the decision still resumes; such a park is surfaced
+with a `Thread … parked awaiting_hitl but NO gate was projected` WARNING.
+
 ### 12d. List Tool Calls of a Thread
 
 ```bash

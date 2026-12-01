@@ -49,6 +49,7 @@ from src.domain.ports.thread_repository import ThreadRepository
 from src.domain.ports.tool_call_repository import ToolCallRepository
 from src.domain.ports.trace_event_repository import TraceEventRepository
 from src.domain.services.chat.hitl_ban import banned_tools_since_last_human_message
+from src.domain.services.chat.hitl_coverage import uncovered_gate_ids, unmatched_gate_ids
 from src.domain.services.chat.tool_call_projection import (
     align_pending_gates,
     derive_pending_gates,
@@ -243,7 +244,17 @@ class SendMessageUseCase:
         if decisions is None:
             decisions = [HitlDecision(tool_call_id=tool_call_id, action=action, reason=reason, edits=edits)]  # type: ignore[arg-type]
 
-        await self._validate_resume_coverage(thread_id, decisions)
+        # Resolve the pending-gate contract; the result drives the settle.
+        # None (legacy park / repo hiccup / unwired repo) skips the settle —
+        # the runner keeps its own interrupt pairing.
+        settle_gates = await self._resolve_pending_gates(thread_id, decisions)
+        # Settle the owner's decisions BEFORE the resumed turn (rows + audit):
+        # the claim runs while the rows are still pending, so a concurrent
+        # resume loses it (409) and the audit row survives whatever the turn
+        # does afterwards — deciding after the resume raced the projection
+        # writes the turn itself fires (prod audit gap, thread 0ee0561a).
+        if settle_gates is not None:
+            await self._tool_calls.decide(thread_id, decisions, source=source)  # type: ignore[union-attr]
         logger.info(LogMessage.CHAT_HITL_RECEIVED, thread_id, thread.agent_name, "decisions", len(decisions))
         turn_id = str(uuid.uuid4())
         start = time.monotonic()
@@ -262,49 +273,49 @@ class SendMessageUseCase:
                 await self._persist_tool_call_lifecycle(thread_id, None, slimmed, runner)
             raise
         await self._trace_repo.add_batch(thread_id, trace)
-        # Settle the owner's decisions (rows + audit), then complete the rows
-        # of executed calls and mark any new pending gates.
-        if self._tool_calls is not None:
-            try:
-                await self._tool_calls.decide(thread_id, decisions, source=source)
-            except Exception:
-                logger.exception(LogMessage.CHAT_TOOL_CALL_DECIDE_FAILED, thread_id)
+        # Complete the rows of executed calls and mark any new pending gates
+        # (the owner's rows were already settled before the resume).
         await self._persist_tool_call_lifecycle(thread_id, final_message, trace, runner)
         elapsed = time.monotonic() - start
         logger.info(LogMessage.CHAT_HITL_COMPLETE, thread_id, thread.agent_name, elapsed, final_message.status)
         return final_message
 
-    async def _validate_resume_coverage(self, thread_id: str, decisions: list[HitlDecision]) -> None:
-        """Enforce the pending-gate contract before invoking the runner.
+    async def _resolve_pending_gates(self, thread_id: str, decisions: list[HitlDecision]) -> list | None:
+        """Enforce the pending-gate contract; return the gates to settle.
 
-        Legacy parks (pre-tool_calls rows) skip validation: the runner keeps
-        its own interrupt-state pairing. Only threads with pending rows are
-        contract-governed.
+        Returns the pending rows the decisions must claim (contract-governed
+        threads), or ``None`` when the settle must be SKIPPED: the repo is not
+        wired, a repo failure made validation best-effort, or the park predates
+        the projection (legacy parks — the runner keeps its own interrupt-state
+        pairing, a failed backfill must not deadlock the owner).
+
+        The caller settles with this result BEFORE invoking the runner: the
+        claim runs while the rows are still pending and the audit rows survive
+        whatever the turn does afterwards.
         """
         if self._tool_calls is None:
-            return
+            return None
         try:
             pending = await self._tool_calls.pending(thread_id)
         except Exception:
             # Best effort: a repo failure never blocks the owner's decision.
             logger.exception(LogMessage.CHAT_TOOL_CALL_VALIDATION_FAILED, thread_id)
-            return
+            return None
         if not pending:
             # No PENDING rows: either every gate is already decided (rows
             # exist → a replay resume is a conflict) or the park predates
-            # the projection (legacy checkpoint → the runner keeps its own
-            # pairing; a failed backfill must not deadlock the owner).
+            # the projection (legacy checkpoint → None: no settle).
             if await self._tool_calls.has_any(thread_id):
                 raise PendingGatesNotFoundError(ErrorMessage.HITL_GATES_NOT_PENDING.format(thread_id=thread_id))
-            return
+            return None
         pending_ids = [gate.id for gate in pending]
         provided_ids = [decision.tool_call_id for decision in decisions]
-        unknown = [gate_id for gate_id in provided_ids if gate_id not in pending_ids]
+        unknown = unmatched_gate_ids(pending_ids, provided_ids)
         if unknown:
             raise HitlGateNotPendingError(
                 ErrorMessage.HITL_GATE_NOT_PENDING.format(thread_id=thread_id, tool_call_id=unknown[0])
             )
-        missing = [gate_id for gate_id in pending_ids if gate_id not in provided_ids]
+        missing = uncovered_gate_ids(pending_ids, provided_ids)
         if missing:
             raise HitlCoverageError(
                 ErrorMessage.HITL_COVERAGE.format(
@@ -314,6 +325,7 @@ class SendMessageUseCase:
                     missing_ids=", ".join(missing),
                 )
             )
+        return pending
 
     async def _persist_tool_call_lifecycle(self, thread_id: str, final_message, trace, runner) -> None:
         """Project the turn's trace onto the tool_calls + hitl_decisions rows.
@@ -338,6 +350,12 @@ class SendMessageUseCase:
                 gates = align_pending_gates(gates, gate_names)
                 if gates:
                     await self._tool_calls.sync_pending(thread_id, gates)
+                else:
+                    # A park that projects NOTHING is legal (legacy checkpoint)
+                    # but invisible — surface it so the drift is detectable
+                    # (QA-2026-12-01: a stale instance parked silently gateless;
+                    # the UI fallback masked it entirely).
+                    logger.warning(LogMessage.CHAT_TOOL_CALL_PARK_UNPROJECTED, thread_id)
         except Exception:
             logger.exception(LogMessage.CHAT_TOOL_CALL_PROJECTION_FAILED, thread_id)
 
