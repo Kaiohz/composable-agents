@@ -90,6 +90,10 @@ def slim_history_events(events: list[TraceEvent]) -> list[TraceEvent]:
                 )
             )
             continue
+        if event.type is TraceEventType.CONTENT and not (event.content or "").strip():
+            # Empty streaming markers: no information, pure envelope weight
+            # (~5 600 rows on long threads).
+            continue
         slimmed.append(event)
     return slimmed
 
