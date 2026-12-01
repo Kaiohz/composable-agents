@@ -74,7 +74,7 @@ class GetThreadHistoryUseCase:
                 project_turn(
                     turn_id,
                     turns_map[turn_id],
-                    tool_call_count=sum(1 for e in turns_map[turn_id] if e.type is TraceEventType.TOOL_CALL),
+                    tool_call_count=tool_counts.get(turn_id, 0),
                     excluded=_TOOL_ENVELOPES,
                 )
             )
