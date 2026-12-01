@@ -12,7 +12,18 @@ transformations run ONCE, at batch persistence time:
 
 The trace stays append-only and audit-complete (fragments merge, nothing is
 dropped); readers get one event per reasoning block instead of thousands.
+
+Read-side projections reuse the transformations:
+
+* ``slim_history_events`` — the /history projection strips the TOOL_RESULT
+  payloads ENTIRELY (the UI fetches results lazily through the
+  /tool-calls/{id}?include_result endpoint) and caps thinking blocks to the
+  display size;
+* ``cap_message_payload_thinking`` — the message projection trims the
+  embedded ``thinking`` field of legacy AI_MESSAGE rows.
 """
+
+import json
 
 from src.domain.entities.trace_event import TraceEvent, TraceEventType
 
@@ -25,29 +36,8 @@ THINKING_PAYLOAD_CAP = 64_000
 # historical reasoning from the aggregated THINKING events, the message field
 # is only a fallback — 4 KiB per message keeps 65-message threads < 1 MB.
 MESSAGE_PROJECTED_THINKING_CHARS = 4_096
-
-
-def cap_message_payload_thinking(event: "TraceEvent") -> "TraceEvent":
-    """Cap the embedded reasoning of a projected AI_MESSAGE event.
-
-    Read-side guard for rows persisted BEFORE the write-side cap: the message
-    payload's ``thinking`` field is trimmed to the payload cap so the thread
-    projection stays light. Non-AI_MESSAGE events pass through untouched.
-    """
-    if event.type is not TraceEventType.AI_MESSAGE or not event.content:
-        return event
-    try:
-        import json
-
-        payload = json.loads(event.content)
-    except (TypeError, ValueError):
-        return event
-    threshold = MESSAGE_PROJECTED_THINKING_CHARS
-    thinking = payload.get("thinking")
-    if not isinstance(thinking, str) or len(thinking) <= threshold:
-        return event
-    payload["thinking"] = thinking[:threshold]
-    return event.model_copy(update={"content": json.dumps(payload, ensure_ascii=False)})
+# /history thinking blocks: display-size cap (the collapsed ThinkingBlock).
+HISTORY_THINKING_CAP_CHARS = 8_000
 
 
 def slim_trace_events(events: list[TraceEvent]) -> list[TraceEvent]:
@@ -76,10 +66,59 @@ def slim_trace_events(events: list[TraceEvent]) -> list[TraceEvent]:
     return slimmed
 
 
+def slim_history_events(events: list[TraceEvent]) -> list[TraceEvent]:
+    """The /history projection: storage slimming + lazy tool results.
+
+    TOOL_RESULT payloads are STRIPPED (content=None, flagged): the history
+    must stay light — the UI fetches any result lazily through the
+    /tool-calls/{id}?include_result endpoint, and the collapsed Tools(N)
+    group reads the light rows. Thinking blocks are capped to the display
+    size (the full reasoning stays on the aggregate events' trace rows).
+    """
+    slimmed: list[TraceEvent] = []
+    last_thinking: dict[tuple[str, str | None], int] = {}
+    for event in events:
+        if event.type is TraceEventType.THINKING:
+            _merge_thinking(slimmed, last_thinking, event, cap=HISTORY_THINKING_CAP_CHARS)
+            continue
+        if event.type is TraceEventType.TOOL_RESULT:
+            metadata = dict(event.metadata or {})
+            metadata["trace_stripped"] = True
+            slimmed.append(
+                event.model_copy(
+                    update={"content": None, "metadata": metadata},
+                )
+            )
+            continue
+        slimmed.append(event)
+    return slimmed
+
+
+def cap_message_payload_thinking(event: TraceEvent) -> TraceEvent:
+    """Cap the embedded reasoning of a projected AI_MESSAGE event.
+
+    Read-side guard for rows persisted BEFORE the write-side cap: the message
+    payload's ``thinking`` field is trimmed to the payload cap so the thread
+    projection stays light. Non-AI_MESSAGE events pass through untouched.
+    """
+    if event.type is not TraceEventType.AI_MESSAGE or not event.content:
+        return event
+    try:
+        payload = json.loads(event.content)
+    except (TypeError, ValueError):
+        return event
+    thinking = payload.get("thinking")
+    if not isinstance(thinking, str) or len(thinking) <= MESSAGE_PROJECTED_THINKING_CHARS:
+        return event
+    payload["thinking"] = thinking[:MESSAGE_PROJECTED_THINKING_CHARS]
+    return event.model_copy(update={"content": json.dumps(payload, ensure_ascii=False)})
+
+
 def _merge_thinking(
     slimmed: list[TraceEvent],
     last_thinking: dict[tuple[str, str | None], int],
     event: TraceEvent,
+    cap: int = THINKING_CAP_CHARS,
 ) -> None:
     """Append or extend the thinking block for the event's (turn, source)."""
     key = (event.turn_id, event.source)
@@ -87,16 +126,12 @@ def _merge_thinking(
     if key in last_thinking:
         merged = slimmed[last_thinking[key]]
         joined = (merged.content or "") + content
-        if len(joined) > THINKING_CAP_CHARS:
+        if len(joined) > cap:
             # Cap reached: keep the cap and ignore the overflow.
             return
         slimmed[last_thinking[key]] = merged.model_copy(update={"content": joined})
         return
-    capped = (
-        event
-        if len(content) <= THINKING_CAP_CHARS
-        else event.model_copy(update={"content": content[:THINKING_CAP_CHARS]})
-    )
+    capped = event if len(content) <= cap else event.model_copy(update={"content": content[:cap]})
     slimmed.append(capped)
     last_thinking[key] = len(slimmed) - 1
 
@@ -108,8 +143,7 @@ def _cap_result(event: TraceEvent) -> TraceEvent:
         return event
     metadata = dict(event.metadata or {})
     metadata["trace_truncated"] = True
-    trace_original_chars = len(content)
-    metadata["trace_original_chars"] = trace_original_chars
+    metadata["trace_original_chars"] = len(content)
     return event.model_copy(
         update={
             "content": content[:TOOL_RESULT_CAP_CHARS],
