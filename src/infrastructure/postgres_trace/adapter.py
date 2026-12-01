@@ -13,7 +13,7 @@ context) no filter is applied so existing behaviour is preserved.
 
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -242,6 +242,34 @@ class PostgresTraceEventRepository(TraceEventRepository):
                         TraceEventModel.thread_id == thread_id,
                         TraceEventModel.id == event_id,
                     )
+                )
+                return [_model_to_event(m) for m in result.scalars().all()]
+            except SQLAlchemyError as e:
+                raise StorageError(ErrorMessage.TRACE_FAILED_LIST.format(thread_id=thread_id, error=e)) from e
+
+    async def list_history_events(self, thread_id: str) -> list[TraceEvent]:
+        """The /history projection input: NON-tool events only.
+
+        The tool envelopes are filtered IN THE QUERY — hydrating their
+        ~20 MB of payloads only to discard them made the /history read 43 s.
+        Empty CONTENT markers stay out of the transfer too. The tool events'
+        runtime state is served by the tool_calls table."""
+        async with AsyncSession(self._engine, expire_on_commit=False) as session:
+            try:
+                await self._assert_thread_exists(session, thread_id)
+                result = await session.execute(
+                    select(TraceEventModel)
+                    .filter(
+                        TraceEventModel.thread_id == thread_id,
+                        TraceEventModel.type.not_in_(
+                            [TraceEventType.TOOL_CALL.value, TraceEventType.TOOL_RESULT.value]
+                        ),
+                    )
+                    .filter(
+                        (TraceEventModel.type != TraceEventType.CONTENT.value)
+                        | (TraceEventModel.content.is_not(None) & (func.length(TraceEventModel.content) > 0))
+                    )
+                    .order_by(TraceEventModel.timestamp, TraceEventModel.sequence)
                 )
                 return [_model_to_event(m) for m in result.scalars().all()]
             except SQLAlchemyError as e:

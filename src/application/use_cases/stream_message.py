@@ -36,6 +36,7 @@ from src.domain.ports.temporary_document_cleaner import TemporaryDocumentCleaner
 from src.domain.ports.thread_repository import ThreadRepository
 from src.domain.ports.tool_call_repository import ToolCallRepository
 from src.domain.ports.trace_event_repository import TraceEventRepository
+from src.domain.services.trace.slimming import THINKING_CAP_CHARS
 
 if TYPE_CHECKING:
     from src.application.services.chat_attachments_service import ChatAttachmentsService
@@ -106,13 +107,38 @@ class StreamMessageUseCase:
         thread = None
         runner = None
         streamed: list[TraceEvent] = []
+        # SSE thinking aggregation: every fragment is YIELDED (the chat UI
+        # renders reasoning live) but only ONE event per block is PERSISTED —
+        # the fragment-per-row stream was the trace-storage twin of the
+        # 153 MB incident (this is the production UI path).
+        thinking_block: TraceEvent | None = None
+
+        def _merge_thinking(event: TraceEvent) -> None:
+            nonlocal thinking_block
+            if thinking_block is None:
+                thinking_block = event
+                return
+            joined = (thinking_block.content or "") + (event.content or "")
+            thinking_block = thinking_block.model_copy(
+                update={"content": joined[:THINKING_CAP_CHARS]},
+            )
+
         try:
             thread = await self._threads.get(thread_id)
             runner = await self._registry.get_runner(thread.agent_name, reasoning_effort=reasoning_effort)
             logger.info(LogMessage.CHAT_STREAM_STARTED, thread_id, thread.agent_name)
             turn_input = message if prepared is None else HumanTurnContent.from_prepared(prepared)
             async for event in runner.stream(thread_id, turn_input, turn_id):
+                if event.type == TraceEventType.THINKING:
+                    _merge_thinking(event)
+                    chunk_count += 1
+                    streamed.append(event)
+                    yield event
+                    continue
                 try:
+                    if thinking_block is not None:
+                        await self._trace_repo.add(thread_id, thinking_block)
+                        thinking_block = None
                     await self._trace_repo.add(thread_id, event)
                 except Exception as exc:
                     logger.exception(LogMessage.CHAT_STREAM_PERSIST_FAILED, thread_id, thread.agent_name)
@@ -122,6 +148,14 @@ class StreamMessageUseCase:
                 chunk_count += 1
                 streamed.append(event)
                 yield event
+            # Drain any trailing thinking block (stream ended mid-reasoning).
+            if thinking_block is not None:
+                try:
+                    await self._trace_repo.add(thread_id, thinking_block)
+                    thinking_block = None
+                except Exception as exc:
+                    logger.exception(LogMessage.CHAT_STREAM_PERSIST_FAILED, thread_id, thread.agent_name)
+                    raise StorageError(ErrorMessage.STORAGE_FAILED_PERSIST_STREAM.format(error=exc)) from exc
         except Exception:
             logger.exception(
                 LogMessage.CHAT_STREAM_ERROR_UC, thread_id, resolve_cleanup_agent(prepared, thread), chunk_count

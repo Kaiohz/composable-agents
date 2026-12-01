@@ -32,6 +32,8 @@ from langgraph.prebuilt.tool_node import TOOL_CALL_ERROR_TEMPLATE
 from langgraph.types import Command
 from pydantic import BaseModel
 
+from src.domain.services.trace.slimming import THINKING_PAYLOAD_CAP
+
 try:
     from langgraph._internal._constants import NS_SEP
 except ImportError:
@@ -620,6 +622,11 @@ class DeepAgentRunner(AgentRunner):
             "structured_response": values.get("structured_response"),
         }
         thinking = "".join(thinking_parts) if thinking_parts else None
+        # The AI_MESSAGE payload embeds the turn's reasoning — cap it (the
+        # full reasoning lives on the aggregated THINKING events; an
+        # uncapped payload made one thread's projection reach 21 MB).
+        if thinking and len(thinking) > THINKING_PAYLOAD_CAP:
+            thinking = thinking[:THINKING_PAYLOAD_CAP]
         final_message = await self._build_response(result, config, thinking, resume_decided_ids)
 
         # LLM-usage capture (dashboard spec §1-§2): when the streamed final AI

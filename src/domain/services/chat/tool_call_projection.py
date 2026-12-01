@@ -38,13 +38,17 @@ def derive_pending_gates(trace_events: list[TraceEvent]) -> list[PendingGate]:
     the same trace (and no completion) was interrupted by the gate — that is
     exactly the set the owner must decide about. Call ids come straight from
     the streamed chunks, subagent calls included (their events carry the
-    ``source`` tag).
+    ``source`` tag). O(n): the completed ids are precomputed once.
     """
+    completed_ids = {
+        (r.metadata or {}).get("tool_call_id") for r in trace_events if r.type is TraceEventType.TOOL_RESULT
+    } | {None}
     interrupted: list[PendingGate] = []
     for event in trace_events:
         if event.type is not TraceEventType.TOOL_CALL:
             continue
-        if not _is_interrupted(event, trace_events):
+        tool_call_id = (event.metadata or {}).get("tool_call_id")
+        if not tool_call_id or tool_call_id in completed_ids:
             continue
         try:
             args: dict | None = json.loads(event.content) if event.content else None
@@ -52,7 +56,7 @@ def derive_pending_gates(trace_events: list[TraceEvent]) -> list[PendingGate]:
             args = None
         interrupted.append(
             PendingGate(
-                id=(event.metadata or {}).get("tool_call_id") or "",
+                id=tool_call_id,
                 name=event.name or "unknown",
                 args=args,
                 turn_id=event.turn_id,
