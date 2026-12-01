@@ -36,6 +36,10 @@ from src.domain.ports.auth.api_key_repository import ApiKeyRepository
 from src.domain.ports.auth.jwt_service import JwtServicePort
 from src.domain.services.auth.auth_service import AuthService
 
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
 
 @pytest.fixture
 def jwt_port() -> AsyncMock:
@@ -63,7 +67,7 @@ def _wire_auth_service(jwt_port, api_key_repo):
 
 @pytest_asyncio.fixture
 async def app_with_overrides(db_engine) -> AsyncGenerator:
-    """Build the real app with use cases overridden to use the SQLite engine."""
+    """Build the real app with use cases overridden to use the testcontainer PostgreSQL engine."""
     from src.application.use_cases.create_thread import CreateThreadUseCase
     from src.application.use_cases.list_threads import ListThreadsUseCase
 

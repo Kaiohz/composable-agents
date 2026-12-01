@@ -8,7 +8,7 @@ after trim" (MODEL-002/004) must be enforced at the domain layer, whatever the
 entry point validates.
 
 Entry: the REAL :class:`PostgresModelRepository` over the shared in-memory
-SQLite engine (no internal component mocked).
+PostgreSQL engine — testcontainers (no internal component mocked).
 """
 
 import pytest

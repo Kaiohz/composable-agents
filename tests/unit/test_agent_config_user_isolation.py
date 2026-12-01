@@ -14,6 +14,10 @@ from src.domain.errors.agent import AgentNotFoundError
 from src.infrastructure.database.rls_context import current_user_id
 from src.infrastructure.postgres_repository.adapter import PostgresAgentConfigRepository
 
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
 
 def _metadata(name: str = "test-agent") -> AgentConfigMetadata:
     now = datetime.now(UTC)

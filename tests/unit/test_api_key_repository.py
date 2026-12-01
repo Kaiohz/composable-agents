@@ -1,8 +1,8 @@
-"""Tests for the PostgresApiKeyRepository against a real in-memory SQLite engine.
+"""Tests for the PostgresApiKeyRepository against a real testcontainer PostgreSQL engine.
 
 These tests drive the "API keys per user" layer (TDD red phase). They exercise
 the real :class:`PostgresApiKeyRepository` adapter against the shared in-memory
-SQLite ``db_engine`` fixture — no mocks on internal components.
+PostgreSQL ``db_engine`` fixture — no mocks on internal components.
 
 The ORM model (``src.infrastructure.database.models.api_key.ApiKeyModel``), the
 extended port (``src.domain.ports.auth.api_key_repository.ApiKeyRepository``)
@@ -28,9 +28,14 @@ _USER_A = "user-aaa"
 _USER_B = "user-bbb"
 
 
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
 @pytest.fixture
 async def api_key_repo(db_engine) -> PostgresApiKeyRepository:
-    """Provide a real PostgresApiKeyRepository backed by in-memory SQLite."""
+    """Provide a real PostgresApiKeyRepository backed by testcontainer PostgreSQL."""
     return PostgresApiKeyRepository(engine=db_engine)
 
 

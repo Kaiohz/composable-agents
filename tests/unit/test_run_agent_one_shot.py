@@ -23,6 +23,10 @@ from src.domain.ports.agent_registry import AgentRegistry
 from src.domain.ports.thread_repository import ThreadRepository
 from src.domain.ports.trace_event_repository import TraceEventRepository
 
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
 
 def _message(status: MessageStatus = MessageStatus.COMPLETED, content: str = "done") -> Message:
     return Message(role=MessageRole.AI, content=content, status=status)

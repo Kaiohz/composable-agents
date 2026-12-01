@@ -1,8 +1,8 @@
-"""Tests for the PostgresUserLlmSettingsRepository against a real in-memory SQLite engine.
+"""Tests for the PostgresUserLlmSettingsRepository against a real testcontainer PostgreSQL engine.
 
 These tests drive the "LLM credentials per user" layer (TDD red phase). They
 exercise the real :class:`PostgresUserLlmSettingsRepository` adapter against
-the shared in-memory SQLite ``db_engine`` fixture — no mocks on internal
+the shared testcontainer PostgreSQL ``db_engine`` fixture — no mocks on internal
 components. The :class:`FernetCrypto` dependency is real (fixed test key).
 """
 
@@ -24,6 +24,11 @@ _API_KEY_PLAINTEXT = "sk-test-123456789abcdef"
 _TEST_KEY = "Yr5R5-6lRUaxEwZWVysIaFs5POHcLps2OZViwWAscaU="
 
 
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
 @pytest.fixture
 def crypto() -> FernetCrypto:
     return FernetCrypto(key=_TEST_KEY)
@@ -31,7 +36,7 @@ def crypto() -> FernetCrypto:
 
 @pytest.fixture
 async def repo(db_engine, crypto) -> PostgresUserLlmSettingsRepository:
-    """Provide a real PostgresUserLlmSettingsRepository backed by in-memory SQLite."""
+    """Provide a real PostgresUserLlmSettingsRepository backed by testcontainer PostgreSQL."""
     return PostgresUserLlmSettingsRepository(engine=db_engine, crypto=crypto)
 
 

@@ -1,4 +1,4 @@
-"""Tests for PostgresAgentConfigRepository against a real in-memory SQLite engine."""
+"""Tests for PostgresAgentConfigRepository against a real testcontainer PostgreSQL engine."""
 
 from datetime import UTC, datetime
 
@@ -8,6 +8,10 @@ from src.domain.entities.agent_config_metadata import AgentConfigMetadata
 from src.domain.errors.agent import AgentNotFoundError
 from src.infrastructure.database.models.agent_config import AgentConfigModel
 from src.infrastructure.postgres_repository.adapter import PostgresAgentConfigRepository
+
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
 def _metadata(name: str = "test-agent", description: str | None = None) -> AgentConfigMetadata:

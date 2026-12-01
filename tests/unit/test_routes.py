@@ -67,6 +67,11 @@ AGENTS = [
 ]
 
 
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
 class StubAgentRegistry(AgentRegistry):
     """In-memory AgentRegistry backed by the mocked agent runner.
 

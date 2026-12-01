@@ -8,8 +8,14 @@ stays invisible via ``mcp_servers: []``).
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from src.application.services.effective_builtin_agent import EffectiveBuiltinAgentService
 from src.domain.entities.agent_config import AgentConfig
+
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
 def _config() -> AgentConfig:

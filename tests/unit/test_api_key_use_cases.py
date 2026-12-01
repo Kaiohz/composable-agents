@@ -1,7 +1,7 @@
 """Tests for the API-key management use cases.
 
 Uses the real :class:`PostgresApiKeyRepository` (via the shared in-memory
-SQLite ``db_engine`` fixture). No internal component is mocked.
+PostgreSQL ``db_engine`` fixture). No internal component is mocked.
 
 The use cases (``CreateApiKeyUseCase``, ``ListApiKeysUseCase``,
 ``RevokeApiKeyUseCase``), the entities (``CreatedApiKey``, ``ApiKeyView``) and
@@ -25,9 +25,14 @@ _USER_A = "user-aaa"
 _USER_B = "user-bbb"
 
 
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
 @pytest.fixture
 async def api_key_repo(db_engine) -> PostgresApiKeyRepository:
-    """Provide a real PostgresApiKeyRepository backed by in-memory SQLite."""
+    """Provide a real PostgresApiKeyRepository backed by testcontainer PostgreSQL."""
     return PostgresApiKeyRepository(engine=db_engine)
 
 

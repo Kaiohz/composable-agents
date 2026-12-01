@@ -1,4 +1,4 @@
-"""Tests for PostgresThreadRepository against a real in-memory SQLite engine."""
+"""Tests for PostgresThreadRepository against a real testcontainer PostgreSQL engine."""
 
 import json
 from datetime import UTC, datetime
@@ -9,6 +9,10 @@ from src.domain.entities.message import MessageRole, MessageStatus
 from src.domain.entities.thread import Thread
 from src.domain.entities.trace_event import TraceEvent, TraceEventType
 from src.domain.errors.thread import ThreadNotFoundError
+
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
 def _make_trace_event(

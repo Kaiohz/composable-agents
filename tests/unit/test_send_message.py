@@ -26,6 +26,10 @@ from src.domain.errors.thread import ThreadNotFoundError
 from src.domain.ports.agent_registry import AgentRegistry
 from src.domain.ports.agent_runner import AgentRunner
 
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
 
 class _FakeRegistry(AgentRegistry):
     """Real in-test registry that returns a single runner."""

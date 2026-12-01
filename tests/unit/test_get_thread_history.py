@@ -13,6 +13,10 @@ from src.application.use_cases.get_thread_history import GetThreadHistoryUseCase
 from src.domain.entities.message import Message, MessageRole, MessageStatus
 from src.domain.entities.trace_event import TraceEvent, TraceEventType
 
+# Database fixtures (real PostgreSQL, testcontainers) live on the session event
+# loop: db-touching tests must run inside it (asyncpg never crosses loops).
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
 
 def _event(
     thread_id: str,
