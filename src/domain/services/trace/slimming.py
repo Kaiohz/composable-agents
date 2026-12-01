@@ -18,6 +18,31 @@ from src.domain.entities.trace_event import TraceEvent, TraceEventType
 
 THINKING_CAP_CHARS = 32_000
 TOOL_RESULT_CAP_CHARS = 64_000
+# The AI_MESSAGE payload embeds the turn's reasoning — heavier than this and
+# the thread projection (GET /threads/{id}) bloats (153 MB incident driver).
+THINKING_PAYLOAD_CAP = 64_000
+
+
+def cap_message_payload_thinking(event: "TraceEvent") -> "TraceEvent":
+    """Cap the embedded reasoning of a projected AI_MESSAGE event.
+
+    Read-side guard for rows persisted BEFORE the write-side cap: the message
+    payload's ``thinking`` field is trimmed to the payload cap so the thread
+    projection stays light. Non-AI_MESSAGE events pass through untouched.
+    """
+    if event.type is not TraceEventType.AI_MESSAGE or not event.content:
+        return event
+    try:
+        import json
+
+        payload = json.loads(event.content)
+    except (TypeError, ValueError):
+        return event
+    thinking = payload.get("thinking")
+    if not isinstance(thinking, str) or len(thinking) <= THINKING_PAYLOAD_CAP:
+        return event
+    payload["thinking"] = thinking[:THINKING_PAYLOAD_CAP]
+    return event.model_copy(update={"content": json.dumps(payload, ensure_ascii=False)})
 
 
 def slim_trace_events(events: list[TraceEvent]) -> list[TraceEvent]:

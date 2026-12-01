@@ -30,6 +30,7 @@ from src.domain.errors.messages import ErrorMessage
 from src.domain.errors.storage import StorageError
 from src.domain.errors.thread import ThreadNotFoundError
 from src.domain.ports.thread_repository import ThreadRepository
+from src.domain.services.trace.slimming import cap_message_payload_thinking
 from src.infrastructure.database.models.thread import ThreadModel
 from src.infrastructure.database.models.trace_event import TraceEventModel
 from src.infrastructure.database.rls_context import current_user_id
@@ -37,33 +38,34 @@ from src.infrastructure.database.rls_context import current_user_id
 logger = logging.getLogger(__name__)
 
 
-def _model_to_thread(thread_model: ThreadModel, trace_event_models: list | None = None) -> Thread:
-    """Reconstruct a domain Thread from its ORM model plus its event models.
+def _event_from_model(m) -> TraceEvent:
+    """ORM trace event row -> domain TraceEvent (shared by the projections)."""
+    return TraceEvent(
+        id=m.id,
+        thread_id=m.thread_id,
+        turn_id=m.turn_id,
+        type=TraceEventType(m.type),
+        source=m.source,
+        name=m.name,
+        content=m.content,
+        metadata=m.event_metadata,
+        timestamp=m.timestamp,
+        sequence=m.sequence,
+        user_id=m.user_id,
+    )
 
-    The caller passes ONLY the events the projection consumes (message
-    events). Sorting is defensive (timestamp, then sequence)."""
-    events_sorted = sorted(trace_event_models or [], key=lambda m: (m.timestamp, getattr(m, "sequence", 0) or 0))
-    trace_events = [
-        TraceEvent(
-            id=m.id,
-            thread_id=m.thread_id,
-            turn_id=m.turn_id,
-            type=TraceEventType(m.type),
-            source=m.source,
-            name=m.name,
-            content=m.content,
-            metadata=m.event_metadata,
-            timestamp=m.timestamp,
-            sequence=m.sequence,
-            user_id=m.user_id,
-        )
-        for m in events_sorted
-    ]
+
+def _model_to_thread(thread_model: ThreadModel, message_events: list[TraceEvent] | None = None) -> Thread:
+    """Reconstruct a domain Thread from its ORM model plus its MESSAGE events.
+
+    The caller passes the events the projection consumed as DOMAIN entities
+    (already read-side slimmed). Sorting is defensive (timestamp, sequence)."""
+    events_sorted = sorted(message_events or [], key=lambda e: (e.timestamp, e.sequence))
     return Thread(
         id=thread_model.id,
         agent_name=thread_model.agent_name,
         source=ThreadSource(thread_model.source),
-        trace_events=trace_events,
+        trace_events=events_sorted,
         created_at=thread_model.created_at,
         updated_at=thread_model.updated_at,
         user_id=thread_model.user_id,
@@ -180,7 +182,8 @@ class PostgresThreadRepository(ThreadRepository):
     @staticmethod
     async def _load_message_events(session: AsyncSession, thread_id: str) -> list:
         """The HUMAN/AI message events of a thread — the ONLY events the
-        message projection consumes (full traces stay in trace_events)."""
+        message projection consumes (full traces stay in trace_events).
+        Embedded reasoning is capped (legacy rows carry uncapped payloads)."""
         stmt = (
             select(TraceEventModel)
             .filter(
@@ -190,7 +193,7 @@ class PostgresThreadRepository(ThreadRepository):
             .order_by(TraceEventModel.timestamp, TraceEventModel.sequence)
         )
         result = await session.execute(stmt)
-        return list(result.scalars().all())
+        return [cap_message_payload_thinking(_event_from_model(m)) for m in result.scalars().all()]
 
     async def list_all(self) -> list[Thread]:
         """List all conversation threads visible to the current user, message
@@ -222,8 +225,10 @@ class PostgresThreadRepository(ThreadRepository):
         )
         result = await session.execute(stmt)
         grouped: dict[str, list] = {}
-        for row in result.scalars().all():
-            grouped.setdefault(row.thread_id, []).append(row)
+        for row_model in result.scalars().all():
+            grouped.setdefault(row_model.thread_id, []).append(
+                cap_message_payload_thinking(_event_from_model(row_model))
+            )
         return grouped
 
     async def delete(self, thread_id: str) -> None:
