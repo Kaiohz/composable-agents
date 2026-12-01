@@ -196,6 +196,6 @@ class TestHistoryEndpointStaysUnchanged:
         assert payload["thread"]["source"] == "chat"
         assert isinstance(payload["turns"], list) and len(payload["turns"]) == 1
         turn = payload["turns"][0]
-        assert set(turn) == {"turn_id", "human_message", "ai_message", "events"}
+        assert set(turn) == {"turn_id", "human_message", "ai_message", "events", "tool_call_count"}
         assert turn["ai_message"]["content"] == "stub-ok"
         assert turn["human_message"]["content"] == "hello"

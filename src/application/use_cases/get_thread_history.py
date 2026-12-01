@@ -3,14 +3,16 @@
 Loads the Thread and its TraceEvents, then groups events by ``turn_id``
 (ordered by sequence) and rebuilds the HUMAN/AI Messages via
 :meth:`Message.from_trace_event`. Intermediate events (THINKING, CONTENT,
-TOOL_CALL, TOOL_RESULT) are kept in ``Turn.events``.
+HITL_DECISION, subagent streams) are kept in ``Turn.events``; the
+TOOL_CALL/TOOL_RESULT envelopes are NOT (the grouped UI reads their rows
+through the /tool-calls endpoints — the per-turn ``tool_call_count`` badge
+travels on the turn itself).
 """
 
 from collections import defaultdict
 
-from src.application.responses.thread_history import ThreadHistory, Turn
-from src.domain.entities.message import Message
-from src.domain.entities.trace_event import TraceEvent, TraceEventType
+from src.application.responses.thread_history import ThreadHistory, Turn, project_turn
+from src.domain.entities.trace_event import TraceEventType
 from src.domain.ports.thread_repository import ThreadRepository
 from src.domain.ports.trace_event_repository import TraceEventRepository
 from src.domain.services.trace.slimming import (
@@ -18,31 +20,13 @@ from src.domain.services.trace.slimming import (
     slim_history_events,
 )
 
-
-def project_turn(turn_id: str, events: list[TraceEvent]) -> Turn:
-    """Project one turn's chronological events into the history Turn DTO.
-
-    A multi-round HITL resume emits several AI_MESSAGE events in one turn
-    (one per intermediate park + the final one) — the LAST is the turn's
-    authoritative final message; the intermediate parks stay visible as
-    events.
-    """
-    human_ev = next((e for e in events if e.type is TraceEventType.HUMAN_MESSAGE), None)
-    ai_events = [e for e in events if e.type is TraceEventType.AI_MESSAGE]
-    ai_ev = ai_events[-1] if ai_events else None
-    final_ai_id = ai_ev.id if ai_ev is not None else None
-    intermediate = [
-        e
-        for e in events
-        if e.type is not TraceEventType.HUMAN_MESSAGE
-        and (e.type is not TraceEventType.AI_MESSAGE or e.id != final_ai_id)
-    ]
-    return Turn(
-        turn_id=turn_id,
-        human_message=Message.from_trace_event(human_ev) if human_ev else None,
-        ai_message=Message.from_trace_event(ai_ev) if ai_ev else None,
-        events=intermediate,
-    )
+# The grouped UI fetches tool rows lazily: the history payload carries the
+# per-turn COUNT, not the TOOL_CALL/TOOL_RESULT envelopes (~8 000 envelopes ≈
+# 5 MB of pure JSON overhead on the orchestrator thread).
+_TOOL_ENVELOPES: set[TraceEventType] = {
+    TraceEventType.TOOL_CALL,
+    TraceEventType.TOOL_RESULT,
+}
 
 
 class GetThreadHistoryUseCase:
@@ -89,6 +73,13 @@ class GetThreadHistoryUseCase:
 
         turns: list[Turn] = []
         for turn_id in turn_order:
-            turns.append(project_turn(turn_id, turns_map[turn_id]))
+            turns.append(
+                project_turn(
+                    turn_id,
+                    turns_map[turn_id],
+                    tool_call_count=sum(1 for e in turns_map[turn_id] if e.type is TraceEventType.TOOL_CALL),
+                    excluded=_TOOL_ENVELOPES,
+                )
+            )
 
         return ThreadHistory(thread=thread, turns=turns)
